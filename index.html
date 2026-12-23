@@ -85,7 +85,7 @@
   }
   function makePiece(shape,color,x,y,angle,rnd){
     const o=pieceOptions(color); let body;
-    const r=40+rnd()*8;
+    const r=80+rnd()*16; // pieces are twice the original size
     if(shape==='rect') body=Bodies.rectangle(x,y,r*1.55,r*1.55,o);
     else if(shape==='bar') body=Bodies.rectangle(x,y,r*2.45,r*.72,o);
     else if(shape==='circle') body=Bodies.circle(x,y,r*.95,o);
@@ -123,22 +123,21 @@
     const makeBase=cx=>{
       const top=718+brnd()*52; // bases can sit at different heights
       if(brnd()<.38){
-        const r=54+brnd()*16;
+        const r=27+brnd()*8; // round bases are half the original radius
         const b=Bodies.circle(cx,top+r,r,{...stat,label:'base'});
         b.plugin={kind:'circle',r};
         return b;
       }
-      const w=150+brnd()*44,h=24+brnd()*18;
+      const w=196+brnd()*48,h=24+brnd()*18; // bases are wider
       const b=Bodies.rectangle(cx,top+h/2,w,h,{...stat,label:'base'});
       b.plugin={kind:'rect',w,h};
       return b;
     };
-    bases=[makeBase(215),makeBase(505)];
-    // Ground below the bases: pieces that fall there are out.
-    const ground=Bodies.rectangle(360,880,760,44,{...stat,label:'ground'});
+    bases=[makeBase(195),makeBase(525)];
+    // The ground below the bases is visual only: no collision, pieces fall through it.
     const left=Bodies.rectangle(-14,520,28,760,stat);
     const right=Bodies.rectangle(734,520,28,760,stat);
-    Composite.add(world,[...bases,ground,left,right]);
+    Composite.add(world,[...bases,left,right]);
   }
   function makeLayout(){
     if(engine) Engine.clear(engine);
@@ -149,7 +148,8 @@
       const shape=SHAPES[Math.floor(rnd()*SHAPES.length)];
       const color=COLORS[Math.floor(rnd()*3)];
       const angle=(shape==='triangle'||shape==='pentagon')?Math.PI/2:(shape==='hexagon'?Math.PI/6:0);
-      const body=makePiece(shape,color,110+i*125,292,angle,rnd);
+      const spots=[[130,330],[360,330],[590,330],[245,520],[475,520]];
+      const body=makePiece(shape,color,spots[i][0],spots[i][1],angle,rnd);
       body.plugin.order=i;
       pieces.push(body);
     }
@@ -284,7 +284,7 @@
   canvas.addEventListener('pointerdown',e=>{
     if(phase!=='play'||releasedCount>=5||performance.now()<lockUntil)return;
     const p=pointerPos(e);
-    let body=null,best=76;
+    let body=null,best=150;
     pieces.forEach(b=>{
       if(b.plugin.released)return;
       const d=Math.hypot(b.position.x-p.x,b.position.y-p.y);
@@ -302,7 +302,7 @@
   canvas.addEventListener('pointermove',e=>{
     if(!dragging)return;
     const p=pointerPos(e);
-    dragTarget={x:Math.max(45,Math.min(W-45,p.x+dragOffset.x)),y:Math.max(180,Math.min(H-45,p.y+dragOffset.y))};
+    dragTarget={x:Math.max(45,Math.min(W-45,p.x+dragOffset.x)),y:Math.max(120,Math.min(H-45,p.y+dragOffset.y))};
     e.preventDefault();
   });
   function endDrag(e){
@@ -373,7 +373,7 @@
         Body.setAngle(hb,holdAfter.angle);
         Body.setVelocity(hb,{x:0,y:0});Body.setAngularVelocity(hb,0);Sleeping.set(hb,false);
         pieces.forEach(b=>{
-          if(b!==hb&&b.plugin.released&&Math.hypot(b.position.x-hb.position.x,b.position.y-hb.position.y)<200)Sleeping.set(b,false);
+          if(b!==hb&&b.plugin.released&&Math.hypot(b.position.x-hb.position.x,b.position.y-hb.position.y)<400)Sleeping.set(b,false);
         });
         if(--holdAfter.frames<=0)holdAfter=null;
       }
@@ -386,11 +386,14 @@
         hits.forEach(h=>(h.supports||[]).forEach(pt=>{
           if(pt&&pt.y>b.position.y+5){minX=Math.min(minX,pt.x);maxX=Math.max(maxX,pt.x);}
         }));
-        if(maxX>-Infinity&&(maxX-minX)>=26&&b.position.x>=minX-2&&b.position.x<=maxX+2){
+        if(maxX>-Infinity&&(maxX-minX)>=52&&b.position.x>=minX-2&&b.position.x<=maxX+2){
           Body.setAngularVelocity(b,b.angularVelocity*0.45);
         }
       });
       Engine.update(engine,step);
+      pieces.forEach(b=>{
+        if(b.plugin.released&&!b.isStatic&&b.position.y>1150){Body.setStatic(b,true);setSensor(b,true);}
+      });
       if(phase==='countdown'){
         countdown-=step/1000;
         if(countdown<=0){resolveTurn();}
