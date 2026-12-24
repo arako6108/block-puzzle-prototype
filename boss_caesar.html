@@ -13,6 +13,10 @@
   .row{position:absolute;top:6px;right:6px;display:flex;gap:6px;z-index:5}
   button{appearance:none;border:1px solid rgba(148,163,184,.6);background:rgba(30,41,59,.75);color:#e5e7eb;border-radius:10px;padding:7px 10px;font-size:13px;font-weight:700;cursor:pointer}
   button:active{background:#334155}
+  #cutin{position:fixed;display:none;z-index:20;background:rgba(0,0,0,.68);align-items:center;justify-content:center}
+  #cutinBand{position:relative;width:100%;height:50%;background:#000;box-shadow:0 0 0 2px rgba(255,255,255,.35),0 18px 50px rgba(0,0,0,.8)}
+  #cutinBand video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;background:#000}
+  #cutinSkip{position:absolute;right:10px;bottom:8px;color:rgba(255,255,255,.75);font-size:12px;font-weight:700;text-shadow:0 1px 3px #000;pointer-events:none}
   </style>
 </head>
 <body>
@@ -21,6 +25,7 @@
   <div class="row">
     <button id="restartBtn" type="button">最初から</button>
   </div>
+  <div id="cutin"><div id="cutinBand"><div id="cutinSkip">タップでスキップ</div></div></div>
   </div>
 <script>/*!
  * matter-js 0.19.0 by @liabru
@@ -89,6 +94,69 @@
   function allySlide(){return ALLY_SLIDE_MAX*topZoom;}
   function enemyScale(){return (ALLY_BAR_Y+allySlide())/ALLY_BAR_Y;}
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+  // ---- special-move cutin videos ----
+  // Played in a half-height band just before each special's effect.
+  // If the video cannot load/play, resolve immediately so the effect
+  // proceeds without waiting; hard cutoff at ~2.5s either way.
+  const CUTIN_BASE='https://arako6108.github.io/block-puzzle-prototype/cutin/';
+  const cutinOverlay=document.getElementById('cutin');
+  const cutinBand=document.getElementById('cutinBand');
+  const cutinVideos={};
+  PARTY.forEach(ch=>{
+    const v=document.createElement('video');
+    v.src=CUTIN_BASE+ch.id+'.mp4';
+    v.preload='auto';v.playsInline=true;v.setAttribute('playsinline','');
+    cutinBand.insertBefore(v,cutinBand.firstChild);
+    cutinVideos[ch.id]=v;
+  });
+  let cutinFinish=null;
+  cutinOverlay.addEventListener('pointerdown',e=>{
+    e.preventDefault();
+    if(cutinFinish)cutinFinish();
+  });
+  function playCutin(id){
+    const v=cutinVideos[id];
+    if(!v)return Promise.resolve();
+    return new Promise(resolve=>{
+      let done=false;
+      const finish=()=>{
+        if(done)return;done=true;
+        clearTimeout(timer);
+        v.removeEventListener('ended',finish);
+        v.removeEventListener('error',finish);
+        try{v.pause();}catch(_){}
+        v.style.display='none';
+        cutinOverlay.style.display='none';
+        if(cutinFinish===finish)cutinFinish=null;
+        resolve();
+      };
+      const timer=setTimeout(finish,2500);
+      cutinFinish=finish;
+      v.addEventListener('ended',finish);
+      v.addEventListener('error',finish);
+      const rect=canvas.getBoundingClientRect();
+      cutinOverlay.style.left=rect.left+'px';
+      cutinOverlay.style.top=rect.top+'px';
+      cutinOverlay.style.width=rect.width+'px';
+      cutinOverlay.style.height=rect.height+'px';
+      cutinOverlay.style.display='flex';
+      v.style.display='block';
+      try{v.currentTime=0;}catch(_){}
+      v.muted=false;
+      const attempt=v.play();
+      if(attempt&&attempt.catch){
+        attempt.catch(()=>{
+          if(done)return;
+          // Autoplay with sound may be blocked; retry muted so the
+          // cutin still shows. If that also fails, move on at once.
+          v.muted=true;
+          const retry=v.play();
+          if(retry&&retry.catch)retry.catch(finish);
+        });
+      }
+    });
+  }
   // Slide/zoom the enemy area (above the ally HP bar) down until the HP
   // bar line reaches the bottom of the screen, scaling uniformly about
   // the top-center so the enemy grows smoothly. topZoom is eased 0..1.
@@ -588,6 +656,8 @@
       if(parts.chest.hp<=0)break;
       const ch=PARTY.find(p=>p.id===b.plugin.charId);
       flash.clear();flash.add(b);
+      await playCutin(ch.id);
+      if(parts.chest.hp<=0)break;
       if(ch.id==='nobunaga'){
         log('赤1 信長 必殺技！ターゲット単体に火ダメージ');
         damagePart(currentTarget(),2000*mult*affinity('red','red'),'必殺技');
