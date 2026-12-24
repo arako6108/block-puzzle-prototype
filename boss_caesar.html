@@ -23,6 +23,7 @@
 <div class="wrap">
   <canvas id="cv" width="720" height="1280" aria-label="赤2カエサル戦"></canvas>
   <div class="row">
+    <button id="bgmBtn" type="button">BGM ON</button>
     <button id="restartBtn" type="button">最初から</button>
   </div>
   <div id="cutin"><div id="cutinBand"><div id="cutinSkip">タップでスキップ</div></div></div>
@@ -95,6 +96,34 @@
   function enemyScale(){return (ALLY_BAR_Y+allySlide())/ALLY_BAR_Y;}
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
+
+  // ---- BGM: ラプソディバトル (こんとどぅふぇ, 商用可・クレジット不要) ----
+  const bgm=new Audio('https://arako6108.github.io/block-puzzle-prototype/bgm_rhapsody.mp3');
+  bgm.loop=true;bgm.preload='auto';
+  const BGM_VOL=0.4,BGM_DUCK_VOL=0.12;
+  let bgmOn=true,bgmStarted=false,bgmDuck=false;
+  function applyBgmVolume(){bgm.volume=bgmDuck?BGM_DUCK_VOL:BGM_VOL;}
+  applyBgmVolume();
+  function startBgm(){
+    if(bgmStarted||!bgmOn)return;
+    bgmStarted=true;
+    const r=bgm.play();
+    if(r&&r.catch)r.catch(()=>{bgmStarted=false;});
+  }
+  // Autoplay restrictions: start on the first tap/click anywhere
+  // (except the BGM toggle itself), then keep playing.
+  document.addEventListener('pointerdown',e=>{
+    if(e.target&&e.target.id==='bgmBtn')return;
+    startBgm();
+  },{capture:true});
+  const bgmBtn=document.getElementById('bgmBtn');
+  bgmBtn.addEventListener('click',()=>{
+    bgmOn=!bgmOn;
+    bgmBtn.textContent=bgmOn?'BGM ON':'BGM OFF';
+    if(bgmOn){bgmStarted=false;startBgm();}
+    else{try{bgm.pause();}catch(_){}}
+  });
+
   // ---- special-move cutin videos ----
   // Played in a half-height band just before each special's effect.
   // iOS notes: play() here happens long after the last user gesture, so
@@ -157,10 +186,12 @@
         v.muted=true;
         v.style.display='none';
         cutinOverlay.style.display='none';
+        bgmDuck=false;applyBgmVolume();
         if(cutinFinish===finish)cutinFinish=null;
         resolve();
       };
       cutinFinish=finish;
+      bgmDuck=true;applyBgmVolume();
       v.addEventListener('ended',finish);
       v.addEventListener('error',onError);
       v.addEventListener('playing',onPlaying);
@@ -261,9 +292,11 @@
   }
   function makeBall(charId,x,y){
     const ch=PARTY.find(p=>p.id===charId);
-    const body=Bodies.circle(x,y,56,{density:.0012,friction:.85,frictionStatic:1,frictionAir:.045,
+    // Balls roll a bit more than blocks: lower friction and much weaker
+    // air/angular damping, and no extra inertia. Still settles (and
+    // sleeps) when dropped flat on a base.
+    const body=Bodies.circle(x,y,56,{density:.0012,friction:.5,frictionStatic:.6,frictionAir:.012,
       restitution:.05,sleepThreshold:120,label:'piece'});
-    Body.setInertia(body,body.inertia*1.5);
     body.plugin={color:ch.color,shape:'ball',released:false,isBall:true,charId,r:56};
     Body.setStatic(body,true);setSensor(body,true);
     return body;
@@ -926,8 +959,8 @@ document.addEventListener('touchmove',e=>{e.preventDefault();},{passive:false});
 </script>
 <script>
 ['touchstart','touchmove','touchend','gesturestart','gesturechange','wheel'].forEach(ev=>{
-  document.addEventListener(ev,e=>{if(e.target.id!=='restartBtn'&&!(e.target.closest&&e.target.closest('#cutin')))e.preventDefault();},{passive:false,capture:true});
-  window.addEventListener(ev,e=>{if(e.target.id!=='restartBtn'&&!(e.target.closest&&e.target.closest('#cutin')))e.preventDefault();},{passive:false,capture:true});
+  document.addEventListener(ev,e=>{if(e.target.id!=='restartBtn'&&e.target.id!=='bgmBtn'&&!(e.target.closest&&e.target.closest('#cutin')))e.preventDefault();},{passive:false,capture:true});
+  window.addEventListener(ev,e=>{if(e.target.id!=='restartBtn'&&e.target.id!=='bgmBtn'&&!(e.target.closest&&e.target.closest('#cutin')))e.preventDefault();},{passive:false,capture:true});
 });
 window.addEventListener('scroll',()=>window.scrollTo(0,0),{passive:true});
 </script>
