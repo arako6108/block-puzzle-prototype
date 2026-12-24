@@ -71,8 +71,8 @@
   let flash=new Set(), popups=[];
   let multDisplay=null; // {x,y,text}
   let allyHP=20000, allyMax=20000;
-  let buffTurns=0; // yellow buff +20%
-  let flagStacks=0,delayedThisTurn=false;
+  let barrier=0; // yellow barrier, absorbs damage before ally HP
+  let flagStacks=0,flagDelayTurns=0; // enemy phases the flag buff is stopped
   let parts=null,target='chest';
   let ballState=null; // {current:[charId|null,charId|null], next:[charId,charId]}
   let partFlash={}, bossShake=0, screenShake=0, redFlash=0;
@@ -246,7 +246,7 @@
     Composite.add(world,pieces);
   }
   function resetGame(){
-    turn=1;allyHP=allyMax;buffTurns=0;flagStacks=0;delayedThisTurn=false;target='chest';
+    turn=1;allyHP=allyMax;barrier=0;flagStacks=0;flagDelayTurns=0;target='chest';
     parts={
       flag:{name:'旗',hp:16000,max:16000,count:null},
       sword:{name:'剣',hp:24000,max:24000,count:2},
@@ -288,7 +288,7 @@
     ctx.lineWidth=4;ctx.strokeStyle='rgba(0,0,0,.75)';
     let label=p.name;
     if(p.hp<=0)label+=' 破壊';
-    else if(key==='flag')label+=` あと${delayedThisTurn?2:1}ターン`;
+    else if(key==='flag')label+=` あと${1+flagDelayTurns}ターン`;
     else label+=` あと${p.count}ターン`;
     // flag buff: red up-arrow left of the name on buffed parts (sword/body)
     const showArrow=p.hp>0&&key!=='flag'&&flagStacks>0;
@@ -354,7 +354,6 @@
     ctx.fillText('赤2 カエサル',16,32);
     ctx.font='700 18px sans-serif';ctx.fillText(`${turn}ターン目`,16,74);
     ctx.fillText(`あと${Math.max(0,5-placedCount)}個`,16,102);
-    if(buffTurns>0)ctx.fillText(`攻撃+20%（あと${buffTurns}ターン）`,16,130);
     ctx.restore();
     ctx.save();
     ctx.translate(0,allySlide()); // same size, just pulled down
@@ -362,6 +361,18 @@
     // ally HP bar: directly under the boss, above the party ball row,
     // spanning from the red ball's left edge to the purple ball's right edge
     bar(PARTY_X0-PARTY_R,ALLY_BAR_Y,(PARTY_X0+4*PARTY_DX+PARTY_R)-(PARTY_X0-PARTY_R),ALLY_BAR_H,allyHP/allyMax,'#22c55e');
+    if(barrier>0){
+      // barrier segment continuing from the HP fill, plus remaining amount
+      const bx0=PARTY_X0-PARTY_R,bw=(PARTY_X0+4*PARTY_DX+PARTY_R)-bx0;
+      const hpW=bw*Math.max(0,Math.min(1,allyHP/allyMax));
+      ctx.fillStyle='rgba(125,211,252,.85)';
+      ctx.fillRect(bx0+hpW,ALLY_BAR_Y,Math.min(bw-hpW,bw*barrier/allyMax),ALLY_BAR_H);
+      ctx.fillStyle='#7dd3fc';ctx.font='900 18px sans-serif';ctx.textAlign='right';ctx.textBaseline='middle';
+      ctx.lineWidth=4;ctx.strokeStyle='rgba(0,0,0,.75)';
+      const bt=`バリア ${Math.round(barrier)}`;
+      ctx.strokeText(bt,bx0+bw,ALLY_BAR_Y-16);ctx.fillText(bt,bx0+bw,ALLY_BAR_Y-16);
+      ctx.textAlign='left';
+    }
     // party icons
     PARTY.forEach((ch,i)=>{
       const x=PARTY_X0+i*PARTY_DX,y=PARTY_Y;
@@ -509,8 +520,11 @@
     if(p.hp<=0)log(`${p.name}を破壊した！`);
   }
   function allyDamage(amount){
-    allyHP-=amount;redFlash=.45;screenShake=20;
+    const absorbed=Math.min(barrier,amount);
+    barrier-=absorbed;
+    allyHP-=(amount-absorbed);redFlash=.45;screenShake=20;
     popup(360,430,'-'+Math.round(amount),'#f87171');
+    if(absorbed>0)popup(360,386,`バリア -${Math.round(absorbed)}`,'#7dd3fc');
   }
   async function resolveTurn(){
     phase='resolve';
@@ -559,13 +573,12 @@
     // screen for the damage and enemy-attack presentation
     await animateTopZoom(1,450);
     const safeColors=new Set(safeList.map(b=>b.plugin.color));
-    const buffMult=buffTurns>0?1.2:1.0;
     // normal attacks
     for(const ch of PARTY){
       if(!safeColors.has(ch.color))continue;
       if(parts.chest.hp<=0)break;
       const key=currentTarget();
-      const dmg=1000*mult*buffMult*affinity(ch.color,'red');
+      const dmg=1000*mult*affinity(ch.color,'red');
       damagePart(key,dmg,`${ch.label}の攻撃`);
       await sleep(520);
     }
@@ -576,35 +589,40 @@
       const ch=PARTY.find(p=>p.id===b.plugin.charId);
       flash.clear();flash.add(b);
       if(ch.id==='nobunaga'){
-        log('赤1 信長 必殺技！全部位に火ダメージ');
-        aliveParts().forEach(k=>damagePart(k,2000*buffMult*affinity('red','red'),'必殺技'));
+        log('赤1 信長 必殺技！ターゲット単体に火ダメージ');
+        damagePart(currentTarget(),2000*mult*affinity('red','red'),'必殺技');
       }else if(ch.id==='ryoma'){
-        log('青1 龍馬 必殺技！単体に水ダメージ');
-        damagePart(currentTarget(),4000*buffMult*affinity('blue','red'),'必殺技');
+        log('青1 龍馬 必殺技！全部位に水ダメージ');
+        aliveParts().forEach(k=>damagePart(k,700*mult*affinity('blue','red'),'必殺技'));
       }else if(ch.id==='shotoku'){
-        allyHP=Math.min(allyMax,allyHP+3000);
-        log(`緑1 聖徳太子 必殺技！味方HP3000回復（${Math.round(allyHP)}）`);
-        popup(360,300,'+3000','#86efac');
+        const heal=1500*mult;
+        allyHP=Math.min(allyMax,allyHP+heal);
+        log(`緑1 聖徳太子 必殺技！味方HP${Math.round(heal)}回復（${Math.round(allyHP)}）`);
+        popup(360,300,'+'+Math.round(heal),'#86efac');
       }else if(ch.id==='himiko'){
-        buffTurns=Math.max(buffTurns,2);
-        log('黄1 卑弥呼 必殺技！味方全体の攻撃力+20%（2ターン）');
+        const gain=1500*mult;
+        barrier+=gain;
+        log(`黄1 卑弥呼 必殺技！バリア${Math.round(gain)}展開（残り${Math.round(barrier)}）`);
+        popup(360,300,'バリア +'+Math.round(gain),'#7dd3fc');
       }else if(ch.id==='seimei'){
-        if(parts.sword.hp>0)parts.sword.count++;
-        if(parts.chest.hp>0)parts.chest.count++;
-        delayedThisTurn=true; // delay also stops the flag buff this turn
-        log('紫1 晴明 必殺技！敵全体を1ターン遅延');
+        const delay=Math.floor(mult); // 1.5 or less -> 1, 2.0 -> 2, 3.0 -> 3
+        if(parts.sword.hp>0)parts.sword.count+=delay;
+        if(parts.chest.hp>0)parts.chest.count+=delay;
+        flagDelayTurns+=delay; // flag buff also stops for the delayed turns
+        log(`紫1 晴明 必殺技！敵全体を${delay}ターン遅延`);
       }
       await sleep(620);
       flash.clear();
     }
     if(parts.chest.hp<=0){await animateTopZoom(0,400);phase='over';log('胸を破壊！勝利！');return;}
     // enemy phase
-    if(parts.flag.hp>0&&!delayedThisTurn){
+    if(parts.flag.hp>0&&flagDelayTurns<=0){
       flagStacks++;
       log(`旗の効果：剣と胸の攻撃力+20%（累計+${flagStacks*20}%）`);
       await sleep(420);
+    }else if(flagDelayTurns>0){
+      flagDelayTurns--;
     }
-    delayedThisTurn=false;
     const enemyMult=1+flagStacks*0.2;
     if(parts.sword.hp>0){
       parts.sword.count--;
@@ -628,7 +646,6 @@
         await sleep(620);
       }
     }
-    if(buffTurns>0)buffTurns--;
     await animateTopZoom(0,400);
     if(allyHP<=0){allyHP=0;phase='over';log('味方HPが0になった…敗北');return;}
     turn++;
