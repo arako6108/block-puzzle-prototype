@@ -98,29 +98,42 @@
 
 
   // ---- BGM: ラプソディバトル (こんとどぅふぇ, 商用可・クレジット不要) ----
-  const bgm=new Audio('https://arako6108.github.io/block-puzzle-prototype/bgm_rhapsody.mp3');
-  bgm.loop=true;bgm.preload='auto';
+  const bgm=document.createElement('audio');
+  bgm.src='https://arako6108.github.io/block-puzzle-prototype/bgm_rhapsody.mp3';
+  bgm.loop=true;bgm.preload='auto';bgm.playsInline=true;
+  bgm.setAttribute('playsinline','');bgm.style.display='none';
+  document.body.appendChild(bgm);
   const BGM_VOL=0.4,BGM_DUCK_VOL=0.12;
-  let bgmOn=true,bgmStarted=false,bgmDuck=false;
-  function applyBgmVolume(){bgm.volume=bgmDuck?BGM_DUCK_VOL:BGM_VOL;}
+  let bgmOn=true,bgmDuck=false;
+  function applyBgmVolume(){bgm.muted=false;bgm.volume=bgmDuck?BGM_DUCK_VOL:BGM_VOL;}
   applyBgmVolume();
   function startBgm(){
-    if(bgmStarted||!bgmOn)return;
-    bgmStarted=true;
-    const r=bgm.play();
-    if(r&&r.catch)r.catch(()=>{bgmStarted=false;});
+    if(!bgmOn||!bgm.paused)return;
+    applyBgmVolume();
+    try{
+      const r=bgm.play();
+      if(r&&r.catch)r.catch(()=>{/* next gesture retries */});
+    }catch(_){/* next gesture retries */}
   }
-  // Autoplay restrictions: start on the first tap/click anywhere
-  // (except the BGM toggle itself), then keep playing.
-  document.addEventListener('pointerdown',e=>{
-    if(e.target&&e.target.id==='bgmBtn')return;
-    startBgm();
-  },{capture:true});
+  // Autoplay restrictions: try on every kind of user gesture until it
+  // is actually playing. Listeners are passive and capture-phase so
+  // the global touch suppression (preventDefault) cannot block them,
+  // and touchend/click are included because iOS counts those as the
+  // clearest user activation.
+  ['pointerdown','touchend','click'].forEach(ev=>{
+    document.addEventListener(ev,e=>{
+      if(e.target&&e.target.id==='bgmBtn')return;
+      startBgm();
+    },{capture:true,passive:true});
+  });
   const bgmBtn=document.getElementById('bgmBtn');
   bgmBtn.addEventListener('click',()=>{
+    // If it is ON but not actually playing yet, this tap just starts
+    // it instead of turning it off.
+    if(bgmOn&&bgm.paused){startBgm();return;}
     bgmOn=!bgmOn;
     bgmBtn.textContent=bgmOn?'BGM ON':'BGM OFF';
-    if(bgmOn){bgmStarted=false;startBgm();}
+    if(bgmOn)startBgm();
     else{try{bgm.pause();}catch(_){}}
   });
 
@@ -319,9 +332,11 @@
     engine=Engine.create({enableSleeping:true,positionIterations:10,velocityIterations:8,constraintIterations:4});
     world=engine.world;engine.gravity.y=1;
     const stat={isStatic:true,friction:.9,frictionStatic:1,restitution:.02,label:'static'};
-    const makeBase=cx=>{
+    const makeBase=(cx,forceFlat)=>{
       const top=1050+Math.random()*130;
-      const kind=Math.random();
+      // forceFlat: flat top guaranteed (wide rectangle or upright
+      // square), never a sphere or diamond.
+      const kind=forceFlat?0.25+Math.random()*0.5:Math.random();
       if(kind<.25){
         const r=42; // sphere diameter 84, one size up
         const b=Bodies.circle(cx,top+r,r,{...stat,label:'base'});
@@ -338,7 +353,9 @@
       b.plugin={kind:'square',side,diamond:kind>.75};
       return b;
     };
-    bases=[makeBase(190),makeBase(450)];
+    // At least one of the two bases is always flat-topped.
+    const flatSide=Math.random()<.5?0:1;
+    bases=[makeBase(190,flatSide===0),makeBase(450,flatSide===1)];
     // No side walls: pieces that go past the edge simply fall.
     Composite.add(world,[...bases]);
   }
