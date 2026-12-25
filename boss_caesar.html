@@ -284,8 +284,8 @@
     else{
       const r=60;let parts=[],outline=null;
       const rect=(cx,cy,w,h)=>Bodies.rectangle(cx,cy,w,h,o);
-      if(shape==='lshape'){parts=[rect(-r*.3,0,r*.9,r*2),rect(r*.28,r*.6,r*1.25,r*.8)];
-        outline=[[-.75,-1],[.15,-1],[.15,.2],[.905,.2],[.905,1],[-.75,1]];}
+      if(shape==='lshape'){parts=[rect(-r*.3,0,r*.9,r*2.2),rect(r*.28,r*.7,r*1.25,r*.8)];
+        outline=[[-.75,-1.1],[.15,-1.1],[.15,.3],[.905,.3],[.905,1.1],[-.75,1.1]];}
       else if(shape==='tshape'){parts=[rect(0,-r*.4,r*2,r*.7),rect(0,r*.35,r*.76,r*1.5)];
         outline=[[-1,-.75],[1,-.75],[1,-.05],[.38,-.05],[.38,1.1],[-.38,1.1],[-.38,-.05],[-1,-.05]];}
       else if(shape==='zshape'){parts=[rect(-r*.32,-r*.48,r*1.35,r*.65),rect(0,0,r*.7,r*.62),rect(r*.32,r*.48,r*1.35,r*.65)];
