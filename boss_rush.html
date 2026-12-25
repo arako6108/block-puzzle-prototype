@@ -336,9 +336,15 @@
     else{
       const r=60;let parts=[],outline=null;
       const rect=(cx,cy,w,h)=>Bodies.rectangle(cx,cy,w,h,o);
-      if(shape==='lshape'){parts=[rect(-r*.425,0,r*.65,r*2.2),rect(r*.0775,r*.775,r*1.655,r*.65)]; // thickness .65r (same as Z), long side 2.2r
-        outline=[[-.75,-1.1],[-.1,-1.1],[-.1,.45],[.905,.45],[.905,1.1],[-.75,1.1]];}
-      else if(shape==='tshape'){parts=[rect(0,-r*.4,r*2,r*.7),rect(0,r*.35,r*.76,r*1.5)];
+      if(shape==='lshape'){ // thickness .65r (same as Z), long side 2.2r
+        // orientation varies: original / mirrored left-right /
+        // flipped up-down / both, chosen at random each time
+        const sx=Math.random()<.5?1:-1,sy=Math.random()<.5?1:-1;
+        parts=[rect(-r*.425*sx,0,r*.65,r*2.2),rect(r*.0775*sx,r*.775*sy,r*1.655,r*.65)];
+        outline=[[-.75,-1.1],[-.1,-1.1],[-.1,.45],[.905,.45],[.905,1.1],[-.75,1.1]]
+          .map(pt=>[pt[0]*sx,pt[1]*sy]);}
+      else if(shape==='tshape'){ // always upright: bar on top, stem below
+        parts=[rect(0,-r*.4,r*2,r*.7),rect(0,r*.35,r*.76,r*1.5)];
         outline=[[-1,-.75],[1,-.75],[1,-.05],[.38,-.05],[.38,1.1],[-.38,1.1],[-.38,-.05],[-1,-.05]];}
       else if(shape==='zshape'){const q=r*.68;parts=[rect(-q,-q/2,q,q),rect(0,-q/2,q,q),rect(0,q/2,q,q),rect(q,q/2,q,q)]; // tetris Z: 4 squares
         outline=[[-1.02,-.68],[.34,-.68],[.34,0],[1.02,0],[1.02,.68],[-.34,.68],[-.34,0],[-1.02,0]];}
