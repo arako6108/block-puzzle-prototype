@@ -96,6 +96,7 @@
   let barrier=0; // yellow barrier, absorbs damage before ally HP
     let parts=null,target='chest';
   let ballState=null; // {current:[charId|null,charId|null], next:[charId,charId]}
+  let spGauge=0,spStock=0; // SP gauge 0..49 (carry-over), stocked SP balls; carried across stages
   let partFlash={}, bossShake=0, screenShake=0, redFlash=0;
   let screen='title'; // title | battle | stageclear | clear | defeat
   let stageIntroStart=0; // performance.now() when the stage intro banner started
@@ -371,6 +372,19 @@
     Body.setInertia(body,body.inertia*0.8);
     body.plugin={color:ch.color,shape:'ball',released:false,isBall:true,charId,r:56};
     Body.setStatic(body,true);setSensor(body,true);
+    body.plugin.homeScale=BALL_HOME_SCALE;scalePiece(body,BALL_HOME_SCALE);
+    Body.setPosition(body,{x,y});
+    return body;
+  }
+  function makeSPBall(x,y){
+    // Same size/physics as a special ball; rainbow all-color ball.
+    const body=Bodies.circle(x,y,56,{density:.0012,friction:.2,frictionStatic:.25,frictionAir:.003,
+      restitution:.03,sleepThreshold:180,label:'piece'},64);
+    Body.setInertia(body,body.inertia*0.8);
+    body.plugin={color:'rainbow',shape:'ball',released:false,isBall:true,isSP:true,r:56};
+    Body.setStatic(body,true);setSensor(body,true);
+    body.plugin.homeScale=BALL_HOME_SCALE;scalePiece(body,BALL_HOME_SCALE);
+    Body.setPosition(body,{x,y});
     return body;
   }
   function randomBallId(exclude){
@@ -419,7 +433,9 @@
     Composite.add(world,[...bases]);
   }
   const SHAPE_SPOTS=[[62,745],[182,745],[302,745],[422,745],[542,745]]; // five shapes in one row at the top of the board
-  const BALL_SPOTS=[[668,775],[668,925]];
+  const BALL_HOME_SCALE=0.64; // special/SP balls shrink in their slots, full size when grabbed
+  const BALL_SPOTS=[[668,830],[668,920]];
+  const SP_SPOT=[668,1010]; // third slot, same column/spacing/shrink as the special balls
   function replenishBalls(){
     // Every turn starts by swapping in the two NEXT balls, whether the
     // previous balls were used or not, then drawing two fresh NEXT balls.
@@ -452,6 +468,7 @@
     ballState.current.forEach((id,i)=>{
       if(id)pieces.push(makeBall(id,BALL_SPOTS[i][0],BALL_SPOTS[i][1]));
     });
+    if(spStock>0)pieces.push(makeSPBall(SP_SPOT[0],SP_SPOT[1]));
     Composite.add(world,pieces);
   }
   function setupStage(idx){
@@ -465,7 +482,7 @@
     lockUntil=stageIntroStart+1250; // no grabbing while the banner shows
   }
   function resetGame(){
-    allyHP=allyMax;barrier=0;screen='battle';
+    allyHP=allyMax;barrier=0;screen='battle';spGauge=0;spStock=0;
     setupStage(0);
   }
   function toTitle(){screen='title';phase='play';topZoom=0;topZoomAnim=null;}
@@ -625,12 +642,25 @@
     ctx.save();
     ctx.translate(0,allySlide()); // same size, just pulled down
     if(topZoom>0){ctx.fillStyle=BOSS.bg[1];ctx.fillRect(0,ALLY_BAR_Y-6,W,H-(ALLY_BAR_Y-6)-allySlide());}
-    // ally HP bar: directly under the boss, above the party ball row,
-    // spanning from the red ball's left edge to the purple ball's right edge
-    bar(PARTY_X0-PARTY_R,ALLY_BAR_Y,(PARTY_X0+4*PARTY_DX+PARTY_R)-(PARTY_X0-PARTY_R),ALLY_BAR_H,allyHP/allyMax,'#22c55e');
+    // ally HP bar shortened, with the SP gauge to its right; together
+    // they span from the red ball's left edge to the purple ball's right edge
+    const HP_BAR_W=462,SP_BAR_X=PARTY_X0-PARTY_R+HP_BAR_W+12,SP_BAR_W=(PARTY_X0+4*PARTY_DX+PARTY_R)-SP_BAR_X;
+    bar(PARTY_X0-PARTY_R,ALLY_BAR_Y,HP_BAR_W,ALLY_BAR_H,allyHP/allyMax,'#22c55e');
+    // SP gauge: bar fill with xx/50 overlaid
+    ctx.fillStyle='rgba(0,0,0,.55)';ctx.fillRect(SP_BAR_X,ALLY_BAR_Y,SP_BAR_W,ALLY_BAR_H);
+    const spGrad=ctx.createLinearGradient(SP_BAR_X,0,SP_BAR_X+SP_BAR_W,0);
+    ['#e23b3b','#3b82f6','#35b558','#eab308','#a855f7'].forEach((c,i)=>spGrad.addColorStop(i/4,c));
+    ctx.fillStyle=spGrad;ctx.fillRect(SP_BAR_X,ALLY_BAR_Y,SP_BAR_W*Math.min(1,spGauge/50),ALLY_BAR_H);
+    ctx.strokeStyle='rgba(255,255,255,.5)';ctx.lineWidth=1;ctx.strokeRect(SP_BAR_X,ALLY_BAR_Y,SP_BAR_W,ALLY_BAR_H);
+    ctx.fillStyle='#fff';ctx.font='900 13px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.lineWidth=3;ctx.strokeStyle='rgba(0,0,0,.75)';
+    const spText=`SP ${spGauge}/50`;
+    ctx.strokeText(spText,SP_BAR_X+SP_BAR_W/2,ALLY_BAR_Y+ALLY_BAR_H/2+1);
+    ctx.fillText(spText,SP_BAR_X+SP_BAR_W/2,ALLY_BAR_Y+ALLY_BAR_H/2+1);
+    ctx.textAlign='left';
     if(barrier>0){
       // barrier segment continuing from the HP fill, plus remaining amount
-      const bx0=PARTY_X0-PARTY_R,bw=(PARTY_X0+4*PARTY_DX+PARTY_R)-bx0;
+      const bx0=PARTY_X0-PARTY_R,bw=HP_BAR_W;
       const hpW=bw*Math.max(0,Math.min(1,allyHP/allyMax));
       ctx.fillStyle='rgba(125,211,252,.85)';
       ctx.fillRect(bx0+hpW,ALLY_BAR_Y,Math.min(bw-hpW,bw*barrier/allyMax),ALLY_BAR_H);
@@ -671,19 +701,49 @@
     // slide together with the boss during the zoom
     ctx.restore();
   }
+  function drawSPBall(x,y,r,angle){
+    ctx.save();ctx.translate(x,y);ctx.rotate(angle||0);
+    const cols=['#e23b3b','#3b82f6','#35b558','#eab308','#a855f7'];
+    cols.forEach((col,i)=>{
+      ctx.beginPath();ctx.moveTo(0,0);
+      ctx.arc(0,0,r,-Math.PI/2+i*Math.PI*2/5,-Math.PI/2+(i+1)*Math.PI*2/5);
+      ctx.closePath();ctx.fillStyle=col;ctx.fill();
+    });
+    // soft spherical shading + gloss
+    const sh=ctx.createRadialGradient(-r*.35,-r*.4,r*.1,0,0,r);
+    sh.addColorStop(0,'rgba(255,255,255,.55)');sh.addColorStop(.45,'rgba(255,255,255,0)');
+    sh.addColorStop(1,'rgba(0,0,0,.38)');
+    ctx.beginPath();ctx.arc(0,0,r,0,Math.PI*2);ctx.fillStyle=sh;ctx.fill();
+    ctx.strokeStyle='rgba(255,255,255,.85)';ctx.lineWidth=Math.max(2,r*.05);ctx.stroke();
+    // star mark in the center
+    ctx.beginPath();
+    for(let i=0;i<10;i++){
+      const a=-Math.PI/2+i*Math.PI/5,rr=i%2?r*.20:r*.46;
+      const px=Math.cos(a)*rr,py=Math.sin(a)*rr;
+      i?ctx.lineTo(px,py):ctx.moveTo(px,py);
+    }
+    ctx.closePath();ctx.fillStyle='#fff7cc';ctx.fill();
+    ctx.strokeStyle='rgba(120,80,0,.8)';ctx.lineWidth=Math.max(1.5,r*.035);ctx.stroke();
+    ctx.restore();
+  }
   function drawPiece(body){
     const c=COLORS[body.plugin.color];
     if(body.plugin.isBall){
-      const im=IMGS[body.plugin.charId];
+      const r=56*(body.plugin.scale||1);
       ctx.save();
       if(flash.has(body)){ctx.shadowColor='#fff';ctx.shadowBlur=34;}
-      ctx.translate(body.position.x,body.position.y);
-      ctx.rotate(body.angle);
-      if(im.complete&&im.naturalWidth)ctx.drawImage(im,-56,-56,112,112);
-      else{ctx.beginPath();ctx.arc(0,0,56,0,Math.PI*2);ctx.fillStyle=c.main;ctx.fill();}
+      if(body.plugin.isSP){
+        drawSPBall(body.position.x,body.position.y,r,body.angle);
+      }else{
+        const im=IMGS[body.plugin.charId];
+        ctx.translate(body.position.x,body.position.y);
+        ctx.rotate(body.angle);
+        if(im.complete&&im.naturalWidth)ctx.drawImage(im,-r,-r,r*2,r*2);
+        else{ctx.beginPath();ctx.arc(0,0,r,0,Math.PI*2);ctx.fillStyle=c.main;ctx.fill();}
+      }
       ctx.restore();
       if(flash.has(body)){
-        ctx.beginPath();ctx.arc(body.position.x,body.position.y,58,0,Math.PI*2);
+        ctx.beginPath();ctx.arc(body.position.x,body.position.y,r+2,0,Math.PI*2);
         ctx.strokeStyle='#fff';ctx.lineWidth=5;ctx.stroke();
       }
       return;
@@ -706,12 +766,19 @@
     ctx.fill();ctx.stroke();ctx.shadowColor='transparent';
   }
   function drawNext(){
-    // current special balls sit vertically above the NEXT box (slot guides)
-    BALL_SPOTS.forEach(([x,y])=>{
-      ctx.beginPath();ctx.arc(x,y,58,0,Math.PI*2);
+    // special balls + SP ball in one column above the NEXT box (slot guides)
+    [...BALL_SPOTS,SP_SPOT].forEach(([x,y])=>{
+      ctx.beginPath();ctx.arc(x,y,56*BALL_HOME_SCALE+2,0,Math.PI*2);
       ctx.fillStyle='rgba(0,0,0,.35)';ctx.fill();
       ctx.strokeStyle='rgba(255,255,255,.35)';ctx.lineWidth=2;ctx.stroke();
     });
+    if(spStock>1){
+      ctx.fillStyle='#fff';ctx.font='900 18px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.lineWidth=4;ctx.strokeStyle='rgba(0,0,0,.75)';
+      ctx.strokeText('×'+spStock,SP_SPOT[0]+30,SP_SPOT[1]+30);
+      ctx.fillText('×'+spStock,SP_SPOT[0]+30,SP_SPOT[1]+30);
+      ctx.textAlign='left';
+    }
     // NEXT box: bottom-aligned, just tall enough for two balls
     const bx=620,bw=92,bh=196,by=H-bh-8;
     ctx.fillStyle='rgba(0,0,0,.45)';ctx.fillRect(bx,by,bw,bh);
@@ -959,14 +1026,23 @@
     }
     const safeList=[...safe].sort((a,b)=>
       (a.bounds.min.y-b.bounds.min.y)||(a.bounds.min.x-b.bounds.min.x));
-    const n=safeList.length,mult=MULT[n]||0;
-    log(`セーフ判定：${n}個成立（倍率×${mult.toFixed(1)}）`);
+    const n=safeList.length,baseMult=MULT[n]||0;
+    const spSafe=safeList.some(b=>b.plugin.isSP);
+    const mult=spSafe?baseMult*2:baseMult; // SP ball: whole multiplier x2, before specials
+    // SP gauge: normal piece +2, special ball +3, SP ball +0; every 50
+    // stocks one SP ball and the excess carries over (across stages too)
+    safeList.forEach(b=>{
+      if(b.plugin.isSP)return;
+      spGauge+=b.plugin.isBall?3:2;
+      while(spGauge>=50){spGauge-=50;spStock++;}
+    });
+    log(`セーフ判定：${n}個成立（倍率×${mult.toFixed(1)}${spSafe?' SP×2':''}）`);
     // glow sequence with multiplier above first safe piece
     if(n>0){
       const first=safeList[0];
       for(let i=0;i<n;i++){
         flash.clear();flash.add(safeList[i]);
-        multDisplay={x:first.position.x,y:first.bounds.min.y-44,text:'×'+MULT[i+1].toFixed(1)};
+        multDisplay={x:first.position.x,y:first.bounds.min.y-44,text:'×'+(MULT[i+1]*(spSafe&&safeList.slice(0,i+1).some(b=>b.plugin.isSP)?2:1)).toFixed(1)};
         await sleep(480);
       }
       flash.clear();
@@ -980,7 +1056,7 @@
     const specialCharIds=new Set(safeList.filter(b=>b.plugin.isBall).map(b=>b.plugin.charId));
     // specials first, in glow order, before normal attacks
     for(const b of safeList){
-      if(!b.plugin.isBall)continue;
+      if(!b.plugin.isBall||b.plugin.isSP)continue;
       if(parts.chest.hp<=0||allyHP<=0)break;
       const ch=PARTY.find(p=>p.id===b.plugin.charId);
       flash.clear();flash.add(b);
@@ -1012,15 +1088,31 @@
       await sleep(620);
       flash.clear();
     }
-    // normal attacks
+    // normal attacks: color-matched characters first; if the SP ball is
+    // safe it counts as all colors, so the remaining characters (whose
+    // color did not match) attack afterwards, left to right. Special
+    // users never normal-attack.
+    const attackedIds=new Set();
     for(const ch of PARTY){
-      if(!safeColors.has(ch.color)||specialCharIds.has(ch.id))continue; // special users do not also normal-attack
+      if(!safeColors.has(ch.color)||specialCharIds.has(ch.id))continue;
       if(parts.chest.hp<=0||allyHP<=0)break;
+      attackedIds.add(ch.id);
       const key=currentTarget();
       partyFlash[ch.id]=performance.now();
       const dmg=ch.atk*mult*affinity(ch.color,BOSS.color);
       damagePart(key,dmg,`${ch.label}の攻撃`);
       await sleep(520);
+    }
+    if(spSafe){
+      for(const ch of PARTY){
+        if(attackedIds.has(ch.id)||specialCharIds.has(ch.id))continue;
+        if(parts.chest.hp<=0||allyHP<=0)break;
+        const key=currentTarget();
+        partyFlash[ch.id]=performance.now();
+        const dmg=ch.atk*mult*affinity(ch.color,BOSS.color);
+        damagePart(key,dmg,`${ch.label}の攻撃`);
+        await sleep(520);
+      }
     }
     if(parts.chest.hp<=0){
       await playDefeatFx(); // defeat effect first, then the clear screen
@@ -1252,6 +1344,7 @@
     e.preventDefault();
   });
   function onBallUsed(body){
+    if(body.plugin.isSP){spStock=Math.max(0,spStock-1);return;} // consumed once placed, safe or not
     // No refill during the turn: the slot stays empty until next turn.
     const idx=ballState.current.indexOf(body.plugin.charId);
     if(idx>=0)ballState.current[idx]=null;
