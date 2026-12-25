@@ -101,7 +101,7 @@
   let stageIntroStart=0; // performance.now() when the stage intro banner started
   let defeatFx=null; // {start,dur} boss defeat effect before the clear screen
   let stageIdx=0;
-  let flagStacks=0,flagDelayTurns=0,reflectActive=true,mirrorActed=false;
+  let flagStacks=0,flagDelayTurns=0,reflectActive=false,mirrorActed=false;
   let partyFlash={}; // charId -> performance.now() of the one-blink glow
   let gravityBoost=false; // apple: x3 gravity from the apple's first turn (end of turn 1) while it remains
   let gravityFade=0; // smooth fade for the gravity field visuals
@@ -451,7 +451,7 @@
   function setupStage(idx){
     stageIdx=idx;BOSS=BOSSES[idx];PART_POS=BOSS.pos;
     turn=1;target='chest';gravityBoost=false;gravityFade=0;
-    flagStacks=0;flagDelayTurns=0;reflectActive=true;mirrorActed=false;partyFlash={};
+    flagStacks=0;flagDelayTurns=0;reflectActive=false;mirrorActed=false;partyFlash={};
     parts=JSON.parse(JSON.stringify(BOSS.parts));
     initBalls();
     startTurn();
