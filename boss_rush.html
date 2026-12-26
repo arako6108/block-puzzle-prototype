@@ -100,6 +100,7 @@
   }
   function partyBatch(ch){return PARTY_SETS[0].some(c=>c.id===ch.id)?1:2;}
   let partySelectOpen=false,partyDraftIds=null;
+  let stageSelectOpen=false;
   let partySelectMsg='',partySelectMsgUntil=0;
   const MULT=[0,1.0,1.2,1.5,2.0,3.0];
   const SHAPES=['square','bar','rtriangle','triangle','isotriangle','lshape','tshape','circle','zshape','sshape','trapezoid','pentagon','hexagon','square','bar'];
@@ -591,13 +592,19 @@
     lockUntil=stageIntroStart+1250;
   }
   function setupStage(idx){setupEncounter(idx,0);}
-  function resetGame(){
-    partySelectOpen=false;partyDraftIds=null;
+  function resetGame(area=0,sub=0){
+    partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;
+    // Starting from stage select always begins with full HP, even when
+    // jumping straight to a later sub-stage or boss within an area.
     allyHP=allyMax;barrier=0;screen='battle';spGauge=0;spStock=0;
     atkBuffStacks=0;atkBuffTurns=0;enemyDownTurns=0;dotState=null;
-    setupEncounter(0,0);
+    setupEncounter(area,sub);
   }
-  function toTitle(){screen='title';phase='play';topZoom=0;topZoomAnim=null;partySelectOpen=false;partyDraftIds=null;}
+  function openStageSelect(){
+    partySelectOpen=false;partyDraftIds=null;partySelectMsg='';
+    stageSelectOpen=true;
+  }
+  function toTitle(){screen='title';phase='play';topZoom=0;topZoomAnim=null;partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;}
   // ---- drawing ----
   function drawChecker(){
     const s=60;
@@ -1181,6 +1188,80 @@
     }
     return true; // modal: taps outside the panel do not start the game
   }
+
+  // Stage select: any of the 5 areas x 3 encounters (mob, mob, boss)
+  // can be chosen as the solo starting point. Clearing it then advances
+  // to the next encounter as usual.
+  const STAGE_SELECT={x:24,y:104,w:672,h:976};
+  const STAGE_ROW_Y0=228,STAGE_ROW_H=128,STAGE_ROW_DY=144;
+  const STAGE_BACK_BTN={x:36,y:982,w:648,h:72};
+  function stageButtonRect(area,sub){
+    return{x:64+sub*208,y:STAGE_ROW_Y0+area*STAGE_ROW_DY+58,w:176,h:54};
+  }
+  function drawStageSelect(){
+    if(!stageSelectOpen)return;
+    const P=STAGE_SELECT;
+    ctx.save();
+    ctx.fillStyle='rgba(2,6,23,.78)';ctx.fillRect(0,0,W,H);
+    const bg=ctx.createLinearGradient(0,P.y,0,P.y+P.h);
+    bg.addColorStop(0,'rgba(15,35,80,.97)');bg.addColorStop(1,'rgba(8,15,35,.97)');
+    ctx.fillStyle=bg;ctx.strokeStyle='#d4af37';ctx.lineWidth=3;
+    ctx.beginPath();ctx.roundRect(P.x,P.y,P.w,P.h,24);ctx.fill();ctx.stroke();
+    ctx.strokeStyle='rgba(212,175,55,.55)';ctx.lineWidth=1.5;
+    ctx.beginPath();ctx.roundRect(P.x+8,P.y+8,P.w-16,P.h-16,18);ctx.stroke();
+    ctx.fillStyle='#fff';ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.font='900 38px "Hiragino Mincho ProN","Yu Mincho",serif';
+    ctx.shadowColor='rgba(0,0,0,.7)';ctx.shadowBlur=5;
+    ctx.fillText('ステージ選択',W/2,P.y+48);
+    ctx.shadowBlur=0;
+    ctx.fillStyle='#fde68a';ctx.font='700 20px sans-serif';
+    ctx.fillText('開始するステージを選んでください',W/2,P.y+88);
+    BOSSES.forEach((boss,area)=>{
+      const y=STAGE_ROW_Y0+area*STAGE_ROW_DY,color=COLORS[boss.color];
+      ctx.fillStyle='rgba(15,23,42,.82)';
+      ctx.strokeStyle=color.main;ctx.lineWidth=3;
+      ctx.beginPath();ctx.roundRect(48,y,624,STAGE_ROW_H,16);ctx.fill();ctx.stroke();
+      ctx.fillStyle=color.main;
+      ctx.beginPath();ctx.arc(82,y+30,14,0,Math.PI*2);ctx.fill();
+      ctx.strokeStyle='rgba(255,255,255,.85)';ctx.lineWidth=2;ctx.stroke();
+      ctx.fillStyle='#fff';ctx.font='900 24px sans-serif';
+      ctx.textAlign='left';ctx.textBaseline='middle';
+      ctx.fillText('ステージ'+(area+1)+'　'+boss.name,108,y+31);
+      ctx.fillStyle=color.edge;ctx.font='700 17px sans-serif';ctx.textAlign='right';
+      ctx.fillText(color.name+'属性',648,y+31);
+      ['雑魚 ×3','雑魚 ×2','ボス'].forEach((label,sub)=>{
+        const b=stageButtonRect(area,sub);
+        const g=ctx.createLinearGradient(0,b.y,0,b.y+b.h);
+        if(sub===2){g.addColorStop(0,color.main);g.addColorStop(1,color.dark);}
+        else{g.addColorStop(0,'rgba(51,65,85,.96)');g.addColorStop(1,'rgba(15,23,42,.96)');}
+        ctx.fillStyle=g;ctx.strokeStyle='#d4af37';ctx.lineWidth=2.5;
+        ctx.beginPath();ctx.roundRect(b.x,b.y,b.w,b.h,14);ctx.fill();ctx.stroke();
+        ctx.strokeStyle='rgba(255,255,255,.45)';ctx.lineWidth=1.5;
+        ctx.beginPath();ctx.roundRect(b.x+5,b.y+5,b.w-10,b.h-10,10);ctx.stroke();
+        ctx.fillStyle='#fff';ctx.textAlign='center';ctx.textBaseline='middle';
+        ctx.shadowColor='rgba(0,0,0,.65)';ctx.shadowBlur=4;
+        ctx.font='900 24px "Hiragino Mincho ProN","Yu Mincho",serif';
+        ctx.fillText((area+1)+'-'+(sub+1),b.x+b.w/2,b.y+19);
+        ctx.font='700 15px sans-serif';ctx.fillStyle='#fde68a';
+        ctx.fillText(label,b.x+b.w/2,b.y+41);
+        ctx.shadowBlur=0;
+      });
+    });
+    drawPartySelectButton(STAGE_BACK_BTN,'戻る',true,false);
+    ctx.restore();ctx.textAlign='left';
+  }
+  function stageSelectHit(e){
+    if(!stageSelectOpen)return false;
+    const p=pointerPos(e);
+    const hit=b=>p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h;
+    if(hit(STAGE_BACK_BTN)){stageSelectOpen=false;return true;}
+    for(let area=0;area<BOSSES.length;area++){
+      for(let sub=0;sub<3;sub++){
+        if(hit(stageButtonRect(area,sub))){resetGame(area,sub);return true;}
+      }
+    }
+    return true; // modal: taps outside the panel do not start the game
+  }
   const MENU_BTNS=[
     {id:'gacha',label:'ガチャ',sub:'GACHA',x:36,y:752,w:200,h:72,c1:'#e11d63',c2:'#9f1239'},
     {id:'solo',label:'ソロ',sub:'SOLO',x:260,y:752,w:200,h:72,c1:'#16a34a',c2:'#14532d'},
@@ -1229,7 +1310,7 @@
     }
     for(const b of MENU_BTNS){
       if(p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h){
-        if(b.id==='solo')resetGame();
+        if(b.id==='solo')openStageSelect();
         else{menuMsg=b.id==='gacha'?'ガチャは準備中':'マルチは準備中';menuMsgUntil=performance.now()+1800;}
         return true;
       }
@@ -1245,6 +1326,7 @@
     drawMenuUI();
     drawPartyPanel();
     drawPartySelect();
+    drawStageSelect();
   }
   function draw(){
     resizeCanvas();
@@ -1819,7 +1901,7 @@
     return best;
   }
   canvas.addEventListener('pointerdown',e=>{
-    if(screen==='title'){if(partySelectOpen){partySelectHit(e);e.preventDefault();return;}if(menuHit(e)){e.preventDefault();return;}if(partyPanelHit(e)){e.preventDefault();return;}if(titleStartHit(e))resetGame();e.preventDefault();return;}
+    if(screen==='title'){if(stageSelectOpen){stageSelectHit(e);e.preventDefault();return;}if(partySelectOpen){partySelectHit(e);e.preventDefault();return;}if(menuHit(e)){e.preventDefault();return;}if(partyPanelHit(e)){e.preventDefault();return;}if(titleStartHit(e))openStageSelect();e.preventDefault();return;}
     if(screen==='stageclear'){screen='battle';if(subStage<2)setupEncounter(stageIdx,subStage+1);else setupEncounter(stageIdx+1,0);e.preventDefault();return;}
     if(screen==='clear'||screen==='defeat'){toTitle();e.preventDefault();return;}
     const p=pointerPos(e);
@@ -1892,7 +1974,7 @@
   }
   canvas.addEventListener('pointerup',endDrag);
   canvas.addEventListener('pointercancel',endDrag);
-  document.getElementById('restartBtn').addEventListener('click',resetGame);
+  document.getElementById('restartBtn').addEventListener('click',()=>resetGame(0,0));
 
   let last=performance.now(),acc=0;
   function loop(now){
