@@ -517,7 +517,9 @@
   function isVictory(){
     if(!parts)return false;
     if(subStage<2)return aliveParts().length===0;
-    return parts.chest.hp<=0&&parts.mobL.hp<=0&&parts.mobR.hp<=0;
+    // Boss fight: defeating the body clears the stage even if the
+    // flanking elites or other parts are still alive.
+    return parts.chest.hp<=0;
   }
   function rebuildVines(){
     vineBodies.forEach(b=>Composite.remove(world,b));vineBodies=[];
