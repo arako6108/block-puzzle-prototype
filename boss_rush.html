@@ -24,7 +24,7 @@
   <canvas id="cv" width="720" height="1280" aria-label="偉人マテリア"></canvas>
   <div class="row">
     <button id="bgmBtn" type="button">音量 OFF</button>
-    <button id="restartBtn" type="button">最初から</button>
+    <button id="restartBtn" type="button">やめる</button>
   </div>
   <div id="cutin"><div id="cutinBand"><div id="cutinSkip">タップでスキップ</div></div></div>
   </div>
@@ -133,7 +133,8 @@
   let ballState=null; // {current:[charId|null,charId|null], next:[charId,charId]}
   let spGauge=0,spStock=0; // SP gauge 0..49 (carry-over), stocked SP balls; carried across stages
   let partFlash={}, bossShake=0, screenShake=0, redFlash=0;
-  let screen='title'; // title | battle | stageclear | clear | defeat
+  let screen='home'; // home | battle | stageclear | areaclear | defeat
+  let battleRunId=0; // increments when quitting/starting so stale async battle work stops
   let stageIntroStart=0; // performance.now() when the stage intro banner started
   let defeatFx=null; // {start,dur} boss defeat effect before the clear screen
   let stageIdx=0, subStage=0; // area 0..4, sub 0=mob x3,1=mob x2,2=boss+elite x2
@@ -179,7 +180,8 @@
   const ALLY_SLIDE_MAX=H-(PARTY_Y+PARTY_R+24); // party label bottom -> H
   function allySlide(){return ALLY_SLIDE_MAX*topZoom;}
   function enemyScale(){return (ALLY_BAR_Y+allySlide())/ALLY_BAR_Y;}
-  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+  const BATTLE_ABORT=Symbol('battle-abort');
+  const sleep=ms=>{const id=battleRunId;return new Promise((resolve,reject)=>setTimeout(()=>id===battleRunId?resolve():reject(BATTLE_ABORT),ms));};
 
 
   // ---- BGM: ラプソディバトル (こんとどぅふぇ, 商用可・クレジット不要) ----
@@ -592,19 +594,20 @@
     lockUntil=stageIntroStart+1250;
   }
   function setupStage(idx){setupEncounter(idx,0);}
-  function resetGame(area=0,sub=0){
+  function resetGame(area=0){
+    battleRunId++;
     partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;
-    // Starting from stage select always begins with full HP, even when
-    // jumping straight to a later sub-stage or boss within an area.
+    // A stage is one area run: always start at x-1 with full HP, then
+    // carry HP through x-2 and the x-3 boss fight.
     allyHP=allyMax;barrier=0;screen='battle';spGauge=0;spStock=0;
     atkBuffStacks=0;atkBuffTurns=0;enemyDownTurns=0;dotState=null;
-    setupEncounter(area,sub);
+    setupEncounter(area,0);
   }
   function openStageSelect(){
     partySelectOpen=false;partyDraftIds=null;partySelectMsg='';
     stageSelectOpen=true;
   }
-  function toTitle(){screen='title';phase='play';topZoom=0;topZoomAnim=null;partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;}
+  function toHome(){battleRunId++;if(cutinFinish)cutinFinish();screen='home';phase='play';dragging=null;topZoom=0;topZoomAnim=null;partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;}
   // ---- drawing ----
   function drawChecker(){
     const s=60;
@@ -1189,14 +1192,14 @@
     return true; // modal: taps outside the panel do not start the game
   }
 
-  // Stage select: any of the 5 areas x 3 encounters (mob, mob, boss)
-  // can be chosen as the solo starting point. Clearing it then advances
-  // to the next encounter as usual.
+  // Stage select is per area: choosing a stage starts at x-1 and runs
+  // mob -> mob -> boss as one continuous run. Mid-area starts are not
+  // offered; clearing x-3 returns to the home screen.
   const STAGE_SELECT={x:24,y:104,w:672,h:976};
   const STAGE_ROW_Y0=228,STAGE_ROW_H=128,STAGE_ROW_DY=144;
   const STAGE_BACK_BTN={x:36,y:982,w:648,h:72};
-  function stageButtonRect(area,sub){
-    return{x:64+sub*208,y:STAGE_ROW_Y0+area*STAGE_ROW_DY+58,w:176,h:54};
+  function stageButtonRect(area){
+    return{x:64,y:STAGE_ROW_Y0+area*STAGE_ROW_DY+58,w:592,h:54};
   }
   function drawStageSelect(){
     if(!stageSelectOpen)return;
@@ -1215,7 +1218,7 @@
     ctx.fillText('ステージ選択',W/2,P.y+48);
     ctx.shadowBlur=0;
     ctx.fillStyle='#fde68a';ctx.font='700 20px sans-serif';
-    ctx.fillText('開始するステージを選んでください',W/2,P.y+88);
+    ctx.fillText('開始するステージを選んでください（各ステージ1戦目から連戦）',W/2,P.y+88);
     BOSSES.forEach((boss,area)=>{
       const y=STAGE_ROW_Y0+area*STAGE_ROW_DY,color=COLORS[boss.color];
       ctx.fillStyle='rgba(15,23,42,.82)';
@@ -1229,23 +1232,20 @@
       ctx.fillText('ステージ'+(area+1)+'　'+boss.name,108,y+31);
       ctx.fillStyle=color.edge;ctx.font='700 17px sans-serif';ctx.textAlign='right';
       ctx.fillText(color.name+'属性',648,y+31);
-      ['雑魚 ×3','雑魚 ×2','ボス'].forEach((label,sub)=>{
-        const b=stageButtonRect(area,sub);
-        const g=ctx.createLinearGradient(0,b.y,0,b.y+b.h);
-        if(sub===2){g.addColorStop(0,color.main);g.addColorStop(1,color.dark);}
-        else{g.addColorStop(0,'rgba(51,65,85,.96)');g.addColorStop(1,'rgba(15,23,42,.96)');}
-        ctx.fillStyle=g;ctx.strokeStyle='#d4af37';ctx.lineWidth=2.5;
-        ctx.beginPath();ctx.roundRect(b.x,b.y,b.w,b.h,14);ctx.fill();ctx.stroke();
-        ctx.strokeStyle='rgba(255,255,255,.45)';ctx.lineWidth=1.5;
-        ctx.beginPath();ctx.roundRect(b.x+5,b.y+5,b.w-10,b.h-10,10);ctx.stroke();
-        ctx.fillStyle='#fff';ctx.textAlign='center';ctx.textBaseline='middle';
-        ctx.shadowColor='rgba(0,0,0,.65)';ctx.shadowBlur=4;
-        ctx.font='900 24px "Hiragino Mincho ProN","Yu Mincho",serif';
-        ctx.fillText((area+1)+'-'+(sub+1),b.x+b.w/2,b.y+19);
-        ctx.font='700 15px sans-serif';ctx.fillStyle='#fde68a';
-        ctx.fillText(label,b.x+b.w/2,b.y+41);
-        ctx.shadowBlur=0;
-      });
+      const b=stageButtonRect(area);
+      const g=ctx.createLinearGradient(0,b.y,0,b.y+b.h);
+      g.addColorStop(0,color.main);g.addColorStop(1,color.dark);
+      ctx.fillStyle=g;ctx.strokeStyle='#d4af37';ctx.lineWidth=2.5;
+      ctx.beginPath();ctx.roundRect(b.x,b.y,b.w,b.h,14);ctx.fill();ctx.stroke();
+      ctx.strokeStyle='rgba(255,255,255,.45)';ctx.lineWidth=1.5;
+      ctx.beginPath();ctx.roundRect(b.x+5,b.y+5,b.w-10,b.h-10,10);ctx.stroke();
+      ctx.fillStyle='#fff';ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.shadowColor='rgba(0,0,0,.65)';ctx.shadowBlur=4;
+      ctx.font='900 24px "Hiragino Mincho ProN","Yu Mincho",serif';
+      ctx.fillText((area+1)+'-1から開始',b.x+b.w/2,b.y+19);
+      ctx.font='700 15px sans-serif';ctx.fillStyle='#fde68a';
+      ctx.fillText('雑魚 ×3 → 雑魚 ×2 → ボス（連戦）',b.x+b.w/2,b.y+41);
+      ctx.shadowBlur=0;
     });
     drawPartySelectButton(STAGE_BACK_BTN,'戻る',true,false);
     ctx.restore();ctx.textAlign='left';
@@ -1256,9 +1256,7 @@
     const hit=b=>p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h;
     if(hit(STAGE_BACK_BTN)){stageSelectOpen=false;return true;}
     for(let area=0;area<BOSSES.length;area++){
-      for(let sub=0;sub<3;sub++){
-        if(hit(stageButtonRect(area,sub))){resetGame(area,sub);return true;}
-      }
+      if(hit(stageButtonRect(area))){resetGame(area);return true;}
     }
     return true; // modal: taps outside the panel do not start the game
   }
@@ -1317,7 +1315,7 @@
     }
     return false;
   }
-  function drawTitle(bgDrawn){
+  function drawHome(bgDrawn){
     // artwork already painted across the full canvas in draw()
     if(!bgDrawn){
       const im=IMGS.titleScreen,r=titleCoverRect();
@@ -1333,7 +1331,7 @@
     ctx.setTransform(1,0,0,1,0,0);
     // paint the background across the full canvas first, so the area
     // beside/above/below the centered game area is never blank
-    if(screen==='title'){
+    if(screen==='home'){
       const bgIm=IMGS.titleScreen;
       if(bgIm&&bgIm.complete&&bgIm.naturalWidth){
         const sc=Math.max(canvas.width/bgIm.naturalWidth,canvas.height/bgIm.naturalHeight);
@@ -1353,7 +1351,7 @@
     }
     ctx.save();
     ctx.translate(viewOffsetX,viewOffsetY);ctx.scale(viewScale,viewScale);
-    if(screen==='title'){drawTitle(true);ctx.restore();return;}
+    if(screen==='home'){drawHome(true);ctx.restore();return;}
     ctx.save();
     if(screenShake>0)ctx.translate((Math.random()-.5)*screenShake,(Math.random()-.5)*screenShake*.7);
     if(topZoom<=0)drawTop();
@@ -1462,12 +1460,12 @@
         ctx.restore();ctx.textAlign='left';
       }
     }
-    if(screen==='clear'||screen==='defeat'||screen==='stageclear'){
+    if(screen==='areaclear'||screen==='defeat'||screen==='stageclear'){
       ctx.fillStyle='rgba(2,6,23,.55)';ctx.fillRect(0,0,W,H);
       ctx.fillStyle='#fff';ctx.font='900 64px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
-      ctx.fillText(screen==='clear'?'全ステージクリア':screen==='stageclear'?`${encounterLabel}クリア`:'敗北…',W/2,H/2-40);
+      ctx.fillText(screen==='areaclear'?`ステージ${stageIdx+1}クリア`:screen==='stageclear'?`${encounterLabel}クリア`:'敗北…',W/2,H/2-40);
       ctx.font='700 34px sans-serif';
-      ctx.fillText(screen==='stageclear'?'次へ進む▼':screen==='clear'?'タイトルに戻る▼':'タップでタイトルへ',W/2,H/2+45);
+      ctx.fillText(screen==='stageclear'?'次へ進む▼':'ホームに戻る▼',W/2,H/2+45);
       ctx.textAlign='left';
     }
     ctx.restore();
@@ -1513,6 +1511,7 @@
     else popup(360,430,(reflected?'反射 -':'-')+Math.round(amount),'#f87171');
   }
   async function resolveTurn(){
+    const runId=battleRunId;
     phase='resolve';
     const touching=(a,b)=>{
       if(Query.collides(a,[b]).length>0)return true;
@@ -1587,6 +1586,7 @@
     // multiplier presentation done: slide/zoom the enemy area to full
     // screen for the damage and enemy-attack presentation
     await animateTopZoom(1,450);
+    if(runId!==battleRunId)return;
     const safeColors=new Set(safeList.map(b=>b.plugin.color));
     const specialCharIds=new Set(safeList.filter(b=>b.plugin.isBall).map(b=>b.plugin.charId));
     // specials first, in glow order, before normal attacks
@@ -1596,6 +1596,7 @@
       const ch=PARTY.find(p=>p.id===b.plugin.charId);
       flash.clear();flash.add(b);
       await playCutin(ch.id);
+      if(runId!==battleRunId)return;
       if(isVictory())break;
       partyFlash[ch.id]=performance.now();
       if(ch.id==='nobunaga'){
@@ -1688,14 +1689,17 @@
     // buff/debuff durations count down at the end of the player turn
     if(atkBuffTurns>0){atkBuffTurns--;if(atkBuffTurns<=0)atkBuffStacks=0;}
     if(enemyDownTurns>0)enemyDownTurns--;
+    if(runId!==battleRunId)return;
     if(isVictory()){
       await playDefeatFx();
       await animateTopZoom(0,400);
-      if(stageIdx>=BOSSES.length-1&&subStage>=2){screen='clear';phase='over';log('全ステージクリア！');}
+      if(runId!==battleRunId)return;
+      if(subStage>=2){screen='areaclear';phase='over';log(`ステージ${stageIdx+1}クリア！`);}
       else{log(`${encounterLabel}クリア！`);screen='stageclear';phase='over';}
       return;
     }
-    if(allyHP<=0){allyHP=0;await animateTopZoom(0,400);screen='defeat';phase='over';log('味方HPが0になった…敗北');return;}
+    if(allyHP<=0){allyHP=0;await animateTopZoom(0,400);if(runId!==battleRunId)return;screen='defeat';phase='over';log('味方HPが0になった…敗北');return;}
+    if(runId!==battleRunId)return;
     // ---- enemy phase ----
     const mobAttack=async()=>{
       for(const key of Object.keys(parts)){
@@ -1880,6 +1884,7 @@
     }
     if(subStage===2&&allyHP>0)await mobAttack(); // elite flanks
     await animateTopZoom(0,400);
+    if(runId!==battleRunId)return;
     if(allyHP<=0){allyHP=0;screen='defeat';phase='over';log('味方HPが0になった…敗北');return;}
     turn++;
     startTurn();
@@ -1901,9 +1906,9 @@
     return best;
   }
   canvas.addEventListener('pointerdown',e=>{
-    if(screen==='title'){if(stageSelectOpen){stageSelectHit(e);e.preventDefault();return;}if(partySelectOpen){partySelectHit(e);e.preventDefault();return;}if(menuHit(e)){e.preventDefault();return;}if(partyPanelHit(e)){e.preventDefault();return;}if(titleStartHit(e))openStageSelect();e.preventDefault();return;}
-    if(screen==='stageclear'){screen='battle';if(subStage<2)setupEncounter(stageIdx,subStage+1);else setupEncounter(stageIdx+1,0);e.preventDefault();return;}
-    if(screen==='clear'||screen==='defeat'){toTitle();e.preventDefault();return;}
+    if(screen==='home'){if(stageSelectOpen){stageSelectHit(e);e.preventDefault();return;}if(partySelectOpen){partySelectHit(e);e.preventDefault();return;}if(menuHit(e)){e.preventDefault();return;}if(partyPanelHit(e)){e.preventDefault();return;}if(titleStartHit(e))openStageSelect();e.preventDefault();return;}
+    if(screen==='stageclear'){if(subStage<2){screen='battle';setupEncounter(stageIdx,subStage+1);}else toHome();e.preventDefault();return;}
+    if(screen==='areaclear'||screen==='defeat'){toHome();e.preventDefault();return;}
     const p=pointerPos(e);
     if(phase!=='over'){
       const key=partAt(p);
@@ -1974,7 +1979,7 @@
   }
   canvas.addEventListener('pointerup',endDrag);
   canvas.addEventListener('pointercancel',endDrag);
-  document.getElementById('restartBtn').addEventListener('click',()=>resetGame(0,0));
+  document.getElementById('restartBtn').addEventListener('click',()=>toHome());
 
   let last=performance.now(),acc=0;
   function loop(now){
@@ -2089,7 +2094,7 @@
       });
       if(phase==='countdown'){
         countdown-=step/1000;
-        if(countdown<=0)resolveTurn();
+        if(countdown<=0)resolveTurn().catch(err=>{if(err!==BATTLE_ABORT)throw err;});
       }
       acc-=step;
     }
