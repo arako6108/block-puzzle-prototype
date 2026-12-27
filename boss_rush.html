@@ -559,7 +559,31 @@
   // have their own one gimmick in the boss fight (wood also covers
   // its mob fights, one vine base); chaos mode instead stacks the
   // gimmicks rolled for this fight, whatever boss it is.
+  // Once every part except the body (chest) has been destroyed --
+  // including the flanking elites in a normal boss fight -- all
+  // stage gimmicks switch off for the rest of the fight, even ones
+  // this boss has no disabling part for (chaos mode). Part-specific
+  // effects (apple gravity, mirror reflect, staff heal, flag buff)
+  // are not stage gimmicks and keep their own rules; by the time
+  // this triggers those parts are destroyed anyway.
+  function gimmicksAllDisabled(){
+    if(!parts||!parts.chest||parts.chest.hp<=0)return false;
+    const others=Object.keys(parts).filter(k=>k!=='chest');
+    return others.length>0&&others.every(k=>parts[k].hp<=0);
+  }
+  // Immediate shutdown for state that hasGimmick() alone does not
+  // clear mid-turn: x3 gravity, the burning base, and vine bodies
+  // already grown on the board. Water/light visuals and physics
+  // read hasGimmick() every frame, so they stop on their own.
+  function applyGimmickShutdown(){
+    gravityBoost=false;if(engine)engine.gravity.y=1;
+    fireLeft=0;
+    vinePending=[];vineRounds=[];vineBaseEnabled=[false,false];
+    vineBodies.forEach(seg=>{if(seg.body&&world)Composite.remove(world,seg.body);});
+    vineBodies=[];
+  }
   function hasGimmick(name){
+    if(gimmicksAllDisabled())return false;
     if(chaosMode)return chaosGimmicks.includes(name);
     if(name==='wood')return stageIdx===2;
     return subStage===2&&GIMMICK_TYPES[stageIdx]===name;
@@ -576,8 +600,8 @@
   }
   function vineActive(){return hasGimmick('wood');}
   // A gimmick is disabled by destroying its part (water: cannon,
-  // light: staff). If this boss has no such part, it cannot be
-  // disabled and stays on for the whole fight (chaos mode).
+  // light: staff). If this boss has no such part, it stays on until
+  // every non-body part is destroyed (gimmicksAllDisabled above).
   function waterActive(){return hasGimmick('water')&&parts&&(!parts.cannon||parts.cannon.hp>0);}
   function lightActive(){return hasGimmick('light')&&parts&&(!parts.staff||parts.staff.hp>0);}
   const WATER_TOP=BOARD_Y+(H-BOARD_Y)*0.3; // water fills lower 70% of board
@@ -1988,6 +2012,8 @@
     if(p.hp<=0)log(`${p.name}を破壊した！`);
     if(key==='apple'&&p.hp<=0){gravityBoost=false;if(engine)engine.gravity.y=1;}
     if(key!=='chest'&&p.hp<=0&&parts.chest&&parts.chest.hp>0)parts.chest.count=Math.min(parts.chest.count,1); // body attacks every turn once another part falls
+    // Last non-body part destroyed: all stage gimmicks off at once.
+    if(p.hp<=0&&gimmicksAllDisabled())applyGimmickShutdown();
     if(parts.mirror&&key!=='mirror'&&parts.mirror.hp>0&&reflectActive&&dealt>0){
       allyDamage(dealt,true);
     }
@@ -2656,8 +2682,8 @@
         }
       });
       updateVines(); // wood gimmick: growth pushes pieces, red burns touched vines
-      // water gimmick physics (until cannon destroyed; in chaos
-      // mode a boss without a cannon keeps the water all fight)
+      // water gimmick physics (until the cannon is destroyed, or
+      // every non-body part is destroyed in chaos mode)
       if(waterActive()){
         const gScale=gravityBoost?3:1; // water+dark: buoyancy scales with gravity
         pieces.forEach(b=>{
