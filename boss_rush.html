@@ -151,7 +151,12 @@
   let flagStacks=0,flagDelayTurns=0,reflectActive=false,mirrorActed=false;
   let partyFlash={}; // charId -> performance.now() of the one-blink glow
   let partyBuffFx=0; // performance.now() when the SP all-party buff effect started
-  let gravityBoost=false; // apple: x3 gravity from the apple's first turn (end of turn 1) while it remains
+  let gravityBoost=false; // dark gimmick: x3 gravity from the start of the fight
+  // Color/attribute test for pieces. The SP ball carries all five
+  // colors at once, so every gimmick color check (red burns vines,
+  // blue douses fire, green ignores water, yellow releases gravity,
+  // purple reveals hidden colors) treats it as that color too.
+  function hasColor(body,color){return !!(body&&body.plugin&&(body.plugin.isSP||body.plugin.color===color));}
   let gravityFade=0; // smooth fade for the gravity field visuals
   let topZoom=0, topZoomAnim=null; // 0=half screen, 1=enemy area fills screen
   const BOSS_BOX={x:190,y:0,w:340,h:494};
@@ -377,7 +382,8 @@
   function setSensor(body,val){body.isSensor=val;body.parts.forEach(p=>p.isSensor=val);}
 
   function pieceOptions(color){
-    return {density:.0012,friction:.75,frictionStatic:1,frictionAir:.04,restitution:.02,
+    // Water gimmick: wood (green) pieces weigh 1.5x the usual.
+    return {density:(color==='green'&&waterActive())?.0018:.0012,friction:.75,frictionStatic:1,frictionAir:.04,restitution:.02,
       chamfer:{radius:1},sleepThreshold:120,label:'piece',plugin:{color}};
   }
   // sizes: base side 72 (=W/10); square block 120; bar 226 x 38;
@@ -436,7 +442,7 @@
     // Special balls are perfect spheres (64-sided circle body, no flat
     // spots) and roll freely: low friction, very weak air/angular
     // damping, and solid-sphere inertia (0.4mr^2 vs a disc's 0.5mr^2).
-    const body=Bodies.circle(x,y,56,{density:.0012,friction:.2,frictionStatic:.25,frictionAir:.003,
+    const body=Bodies.circle(x,y,56,{density:(ch.color==='green'&&waterActive())?.0018:.0012,friction:.2,frictionStatic:.25,frictionAir:.003,
       restitution:.03,sleepThreshold:180,label:'piece'},64);
     Body.setInertia(body,body.inertia*0.8);
     body.plugin={color:ch.color,shape:'ball',released:false,isBall:true,charId,r:56};
@@ -448,10 +454,13 @@
   }
   function makeSPBall(x,y){
     // Same size/physics as a special ball; rainbow all-color ball.
-    const body=Bodies.circle(x,y,56,{density:.0012,friction:.2,frictionStatic:.25,frictionAir:.003,
+    // It carries green too, so in water it weighs 1.5x like wood and
+    // ignores buoyancy; it carries red too, so vines never interfere.
+    const body=Bodies.circle(x,y,56,{density:waterActive()?.0018:.0012,friction:.2,frictionStatic:.25,frictionAir:.003,
       restitution:.03,sleepThreshold:180,label:'piece'},64);
     Body.setInertia(body,body.inertia*0.8);
     body.plugin={color:'rainbow',shape:'ball',released:false,isBall:true,isSP:true,r:56};
+    body.parts.forEach(pt=>{pt.collisionFilter.mask&=~VINE_CAT;}); // red: no vine interference
     Body.setStatic(body,true);setSensor(body,true);
     body.plugin.homeScale=BALL_HOME_SCALE;scalePiece(body,BALL_HOME_SCALE);
     Body.setPosition(body,{x,y});
@@ -502,12 +511,10 @@
     fireBaseIdx=hasGimmick('fire')?Math.floor(Math.random()*2):-1;
     fireLeft=fireBaseIdx>=0?2:0; // burning base burns up to 2 non-water pieces
     vineBodies=[];vineWrapBurned=[false,false];vineRounds=[];vinePending=[];
-    // Wood gimmick: boss fights (boss rush and chaos included) have
-    // vines on both bases; the two mob fights before the wood boss
-    // (3-1, 3-2) have vines on one base only, chosen per turn like
-    // the fire base.
-    if(hasGimmick('wood')&&(chaosMode||subStage===2))vineBaseEnabled=[true,true];
-    else if(hasGimmick('wood')){const vi=Math.floor(Math.random()*2);vineBaseEnabled=[vi===0,vi===1];}
+    // Wood gimmick: vines on one randomly chosen base only, in mob
+    // fights, boss fights, boss rush and chaos alike (chosen per
+    // turn like the fire base).
+    if(hasGimmick('wood')){const vi=Math.floor(Math.random()*2);vineBaseEnabled=[vi===0,vi===1];}
     else vineBaseEnabled=[false,false];
     // No side walls: pieces that go past the edge simply fall.
     Composite.add(world,[...bases]);
@@ -575,13 +582,14 @@
   //   center if none has grown yet.
   // - If a pushed piece then touches a base that has not grown a vine
   //   this placement, that base grows one by the same rules.
-  // - Red pieces / red special balls are never affected by vines;
+  // - Red pieces / red special balls / the SP ball (all colors) are
+  //   never affected by vines;
   //   the instant red touches a vine, that vine and everything
   //   connected to it (vines and bases, transitively) burns and is
   //   disabled. A disabled base grows no new vines.
   // - Special balls and the SP ball count as pieces for vine growth.
-  // - Scope: wood-area mob fights (3-1, 3-2) have vines on one base
-  //   only; the boss fight (3-3 and boss rush) has them on both.
+  // - Scope: vines grow on one randomly chosen base only, in mob
+  //   fights, boss fights, boss rush and chaos alike.
   const VINE_SEG_H=76,VINE_W=22;
   function vineEnd(seg){return{x:seg.x+seg.dx*seg.len,y:seg.y+seg.dy*seg.len};}
   function makeVineBody(seg){
@@ -595,7 +603,7 @@
     const seg={baseIdx,x:sx,y:sy,dx,dy,len:8,targetLen:VINE_SEG_H,burned:false,body:null};
     seg.body=makeVineBody(seg);
     vineBodies.push(seg);Composite.add(world,seg.body);
-    pieces.forEach(pc=>{if(pc.plugin.released&&!pc.isStatic&&pc.plugin.color!=='red')Sleeping.set(pc,false);});
+    pieces.forEach(pc=>{if(pc.plugin.released&&!pc.isStatic&&!hasColor(pc,'red'))Sleeping.set(pc,false);});
     return seg;
   }
   function bodyParts(body){return body.parts.length>1?body.parts.slice(1):body.parts;}
@@ -697,7 +705,7 @@
     bases.forEach((base,i)=>{round.grown[i]=vineBaseEnabled[i]?growVineForBase(i,piece):true;});
   }
   function onPiecePlacedVines(piece){
-    if(!vineActive()||piece.plugin.color==='red')return;
+    if(!vineActive()||hasColor(piece,'red'))return;
     // Released is not judged yet: queue it and judge at the moment it
     // first touches a base or another placed piece (updateVines).
     if(!vinePending.includes(piece))vinePending.push(piece);
@@ -765,7 +773,7 @@
     // red burns the vine network it touches (it passes through vines
     // physically via the collision filter)
     pieces.forEach(pc=>{
-      if(!pc.plugin.released||pc.plugin.burned||pc.plugin.color!=='red')return;
+      if(!pc.plugin.released||pc.plugin.burned||!hasColor(pc,'red'))return;
       vineBodies.forEach(seg=>{
         if(seg.burned||!seg.body)return;
         if(bodyParts(pc).some(part=>Query.collides(part,[seg.body]).length>0)){
@@ -788,7 +796,7 @@
       seg.len=Math.min(seg.targetLen,seg.len+1); // ~60px/s growth (gentle push, not a fling)
       Composite.remove(world,seg.body);
       seg.body=makeVineBody(seg);Composite.add(world,seg.body);
-      pieces.forEach(pc=>{if(pc.plugin.released&&!pc.isStatic&&pc.plugin.color!=='red')Sleeping.set(pc,false);});
+      pieces.forEach(pc=>{if(pc.plugin.released&&!pc.isStatic&&!hasColor(pc,'red'))Sleeping.set(pc,false);});
     });
     // chain: a pushed piece touching a base that has not grown a vine
     // this placement makes that base grow one by the same rules
@@ -797,7 +805,7 @@
       round.frames--;
       bases.forEach((base,i)=>{
         if(round.grown[i]||vineWrapBurned[i])return;
-        const toucher=pieces.find(pc=>pc.plugin.released&&!pc.plugin.burned&&pc.plugin.color!=='red'&&contactPoints(pc,base,2).length);
+        const toucher=pieces.find(pc=>pc.plugin.released&&!pc.plugin.burned&&!hasColor(pc,'red')&&contactPoints(pc,base,2).length);
         if(toucher)round.grown[i]=growVineForBase(i,toucher);
       });
     });
@@ -806,7 +814,7 @@
     // away from the vine (along the growth direction when the vine
     // points at its center).
     pieces.forEach(pc=>{
-      if(!pc.plugin.released||pc.plugin.burned||pc.isStatic||pc.plugin.color==='red')return;
+      if(!pc.plugin.released||pc.plugin.burned||pc.isStatic||hasColor(pc,'red'))return;
       vineBodies.forEach(seg=>{
         if(seg.burned||!seg.body)return;
         let depth=0;
@@ -829,6 +837,10 @@
   }
   function startTurn(){
     replenishBalls();
+    // Dark gimmick: x3 gravity is back at the start of every turn
+    // (releasing a yellow piece only lifts it for that turn), unless
+    // the apple part that anchors it has been destroyed.
+    gravityBoost=hasGimmick('dark')&&!(parts&&parts.apple&&parts.apple.hp<=0);
     if(engine)Engine.clear(engine);
     setupWorld();
     pieces=[];flash.clear();popups=[];multDisplay=null;
@@ -1229,7 +1241,7 @@
     ctx.restore();
   }
   function drawPiece(body){
-    const hidden=lightActive()&&body.plugin.color!=='purple';
+    const hidden=lightActive()&&!hasColor(body,'purple')&&!body.plugin.revealed;
     const c=hidden?{main:'#f8fafc',edge:'#cbd5e1'}:COLORS[body.plugin.color];
     if(body.plugin.isBall){
       const r=56*(body.plugin.scale||1);
@@ -1747,8 +1759,12 @@
       });
       ctx.restore();
     }
-    bases.forEach(b=>{
-      ctx.fillStyle='#9aa7b8';ctx.strokeStyle='#5b6b7f';ctx.lineWidth=3;
+    bases.forEach((b,bi)=>{
+      // Fire gimmick: the burning base is tinted slightly red while
+      // the fire is alive; dousing it (fireLeft=0) restores the
+      // original base color.
+      const burning=bi===fireBaseIdx&&fireLeft>0;
+      ctx.fillStyle=burning?'#b28b8f':'#9aa7b8';ctx.strokeStyle=burning?'#7f5560':'#5b6b7f';ctx.lineWidth=3;
       if(b.plugin.kind==='circle'){
         ctx.beginPath();ctx.arc(b.position.x,b.position.y,b.plugin.r,0,Math.PI*2);ctx.fill();ctx.stroke();
       }else{
@@ -1782,8 +1798,7 @@
     }
     if(vineActive()){
       ctx.save();ctx.lineCap='round';
-      // vines wrapped around the vine base(s) from the start (both
-      // bases in the boss fight, one base in the mob fights; display
+      // vines wrapped around the one vine base from the start (display
       // only, charred once burned)
       bases.forEach((base,i)=>{
         if(!vineBaseEnabled[i]&&!vineWrapBurned[i])return;
@@ -1934,6 +1949,9 @@
   async function resolveTurn(){
     const runId=battleRunId;
     phase='resolve';
+    // Light gimmick: the instant the countdown ends, every placed
+    // piece's hidden color is revealed (unplaced pieces stay hidden).
+    pieces.forEach(b=>{if(b.plugin.released)b.plugin.revealed=true;});
     // Count complete: freeze every piece exactly where it is (even one
     // mid-fall) before judging, so nothing moves during the judgement
     // or the presentation that follows. Next turn rebuilds the world.
@@ -1944,12 +1962,15 @@
       Body.setStatic(b,true);
     });
     const touching=(a,b)=>{
-      if(Query.collides(a,[b]).length>0)return true;
-      // Generous proximity tolerance: round balls settle with point contact
-      // and can stop a few px short of the supporter when sleeping.
-      const m=14;
-      return a.bounds.min.x-m<b.bounds.max.x&&a.bounds.max.x+m>b.bounds.min.x&&
-             a.bounds.min.y-m<b.bounds.max.y&&a.bounds.max.y+m>b.bounds.min.y;
+      // Judge by the actual shapes at the freeze moment, never by
+      // bounding boxes: an AABB test (the old code, expanded by 14px)
+      // counted a ball that had touched a base, then floated up to the
+      // water surface clear of everything, as safe whenever its box
+      // still overlapped a base's or a safe piece's box (diamond-base
+      // corners, the empty corners of L/T/Z pieces, diagonal neighbours).
+      // contactPoints measures real edge distance; 2px only absorbs
+      // physics slop for a piece resting in contact.
+      return contactPoints(a,b,2).length>0;
     };
     // Only pieces that actually fell off the board count as fallen. A low
     // base (top up to 1180, diamond/sphere bottoms past 1240) can hold a
@@ -2396,6 +2417,18 @@
     Sleeping.set(body,false);
     placedCount++;lockUntil=performance.now()+450;
     onPiecePlacedVines(body); // wood: queue vine judgement for first touch (not at release)
+    // Light gimmick: placing a purple piece/ball (the SP ball counts
+    // as purple too) reveals the colors of everything placed so far.
+    // Pieces placed afterwards stay hidden until another purple or
+    // the end of the countdown.
+    if(lightActive()&&hasColor(body,'purple')){
+      pieces.forEach(b=>{if(b.plugin.released)b.plugin.revealed=true;});
+    }
+    // Dark gimmick: releasing a yellow block (the SP ball counts as
+    // yellow too) lifts the x3 gravity for the rest of this turn.
+    if(gravityBoost&&hasColor(body,'yellow')&&(!body.plugin.isBall||body.plugin.isSP)){
+      gravityBoost=false;if(engine)engine.gravity.y=1;
+    }
     if(body.plugin.isBall)onBallUsed(body);
     if(placedCount>=5){
       phase='countdown';countdown=5.05;
@@ -2486,12 +2519,13 @@
           // against its underside. Wood resting on top of a ball sinks
           // it by weight alone (green = full gravity, heavier than the
           // ball's maximum buoyancy).
-          if(isRound&&(b.plugin.color!=='green'||b.plugin.isSP)){
+          if(isRound&&!hasColor(b,'green')){
             // Buoyancy proportional to the submerged fraction
             // (Archimedes-style): equilibrium at ~5/8 submerged, max
             // net upward accel ~0.6g, and rise speed capped at about
             // free-fall speed (~7px/step) instead of shooting up.
-            // Green pieces / green special balls are unaffected.
+            // Green pieces / green special balls / the SP ball (it
+            // carries green) are unaffected by the water.
             const r=(b.bounds.max.y-b.bounds.min.y)/2;
             const frac=Math.max(0,Math.min(1,(b.bounds.max.y-WATER_TOP)/(2*r)));
             if(frac>0){
@@ -2500,7 +2534,7 @@
               Body.setVelocity(b,{x:b.velocity.x*0.97,y:Math.max(-7,vy)});
               if(b.isSleeping)Sleeping.set(b,false);
             }
-          }else if(b.plugin.color!=='green'){
+          }else if(!hasColor(b,'green')){
             // non-wood gravity drastically reduced in water
             if(b.bounds.max.y>WATER_TOP)Body.applyForce(b,b.position,{x:0,y:-b.mass*0.001*0.90*gScale});
           }
@@ -2512,7 +2546,7 @@
         for(const b of pieces){
           if(!b.plugin.released||b.plugin.burned)continue;
           if(!b.parts.some(part=>Query.collides(part,[fb]).length>0))continue;
-          if(b.plugin.color==='blue'){
+          if(hasColor(b,'blue')){ // blue (and the all-color SP ball) douses the fire
             fireLeft=0;popup(fb.position.x,fb.bounds.min.y-70,'消火','#93c5fd');
           }else{
             // up to 2 non-water pieces burn away on the burning base
