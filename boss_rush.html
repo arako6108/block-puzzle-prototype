@@ -1584,7 +1584,7 @@
       ctx.fillStyle='rgba(220,38,38,.9)';ctx.beginPath();ctx.arc(320,960,86,0,Math.PI*2);ctx.fill();
       ctx.strokeStyle='#fecaca';ctx.lineWidth=7;ctx.stroke();
       ctx.fillStyle='#fff';ctx.font='900 92px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
-      ctx.fillText(String(Math.max(1,Math.ceil(countdown))),320,968);
+      ctx.fillText(String(Math.max(1,Math.ceil(countdown))),320,960);
       ctx.textAlign='left';
     }
     // stage intro banner: 「ステージ○」 centered, fades in/out
@@ -1655,6 +1655,15 @@
   async function resolveTurn(){
     const runId=battleRunId;
     phase='resolve';
+    // Count complete: freeze every piece exactly where it is (even one
+    // mid-fall) before judging, so nothing moves during the judgement
+    // or the presentation that follows. Next turn rebuilds the world.
+    holdAfter=null;
+    pieces.forEach(b=>{
+      if(!b.plugin.released||b.plugin.burned)return;
+      Body.setVelocity(b,{x:0,y:0});Body.setAngularVelocity(b,0);
+      Body.setStatic(b,true);
+    });
     const touching=(a,b)=>{
       if(Query.collides(a,[b]).length>0)return true;
       // Generous proximity tolerance: round balls settle with point contact
@@ -1673,10 +1682,8 @@
     const safe=new Set();
     placed.forEach(b=>{
       if(fallen(b))return;
-      // water: a floating round piece not touching a base is not safe
-      if(waterActive()&&(b.plugin.isBall||b.plugin.shape==='circle')&&b.plugin.color!=='green'&&!b.plugin.isSP||waterActive()&&b.plugin.isSP){
-        if(!bases.some(base=>touching(b,base)))return;
-      }
+      // Safe seed: touching a base on any side. In water a buoyant ball
+      // pressed against the underside of a base counts as safe too.
       if(bases.some(base=>touching(b,base)))safe.add(b);
     });
     let grew=true;
@@ -2193,9 +2200,12 @@
         pieces.forEach(b=>{
           if(!b.plugin.released||b.plugin.burned||b.isStatic)return;
           const isRound=b.plugin.isBall||b.plugin.shape==='circle';
-          const greenOnTop=isRound&&pieces.some(o=>o!==b&&o.plugin.released&&o.plugin.color==='green'&&
-            Math.abs(o.position.x-b.position.x)<95&&o.bounds.max.y>b.bounds.min.y-24&&o.bounds.max.y<b.position.y+30);
-          if(isRound&&(b.plugin.color!=='green'||b.plugin.isSP)&&!greenOnTop){
+          // Buoyancy is never switched off by a nearby green piece: a
+          // ball placed under a green block must keep floating up
+          // against its underside. Wood resting on top of a ball sinks
+          // it by weight alone (green = full gravity, heavier than the
+          // ball's maximum buoyancy).
+          if(isRound&&(b.plugin.color!=='green'||b.plugin.isSP)){
             // Buoyancy proportional to the submerged fraction
             // (Archimedes-style): equilibrium at ~5/8 submerged, max
             // net upward accel ~0.6g, and rise speed capped at about
@@ -2209,7 +2219,7 @@
               Body.setVelocity(b,{x:b.velocity.x*0.97,y:Math.max(-7,vy)});
               if(b.isSleeping)Sleeping.set(b,false);
             }
-          }else if(b.plugin.color!=='green'&&!greenOnTop){
+          }else if(b.plugin.color!=='green'){
             // non-wood gravity drastically reduced in water
             if(b.bounds.max.y>WATER_TOP)Body.applyForce(b,b.position,{x:0,y:-b.mass*0.001*0.90});
           }
