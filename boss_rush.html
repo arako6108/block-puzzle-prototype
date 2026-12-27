@@ -139,8 +139,12 @@
   let defeatFx=null; // {start,dur} boss defeat effect before the clear screen
   let stageIdx=0, subStage=0; // area 0..4, sub 0=mob x3,1=mob x2,2=boss+elite x2
   let encounterLabel='ステージ1-1';
-  let fireBaseIdx=-1,fireLeft=0,vineBodies=[],vineWrapBurned=[false,false],vineRound=null,vineBaseEnabled=[false,false];
+  let fireBaseIdx=-1,fireLeft=0,vineBodies=[],vineWrapBurned=[false,false],vineRounds=[],vinePending=[],vineBaseEnabled=[false,false];
   let bossRush=false; // boss-rush mode: 5 bosses solo, gimmicks on, HP carried
+  let chaosMode=false; // chaos mode: boss rush, but fight N stacks N random gimmicks
+  let chaosGimmicks=[]; // gimmicks rolled for the current chaos fight (re-rolled every fight)
+  let chaosOrder=[]; // chaos boss order: the 5 bosses shuffled, each color once
+  let rushStage=0; // boss-rush / chaos fight index 0..4 (the boss itself is stageIdx)
   const VINE_CAT=0x0002; // collision category for vine bodies (red pieces exclude it)
   let playerName=localStorage.getItem('ijinPlayerName')||'プレイヤー';
   let menuMsg='',menuMsgUntil=0;
@@ -495,14 +499,15 @@
     // At least one of the two bases is always flat-topped.
     const flatSide=Math.random()<.5?0:1;
     bases=[makeBase(190,flatSide===0),makeBase(450,flatSide===1)];
-    fireBaseIdx=(subStage===2&&stageIdx===0)?Math.floor(Math.random()*2):-1;
+    fireBaseIdx=hasGimmick('fire')?Math.floor(Math.random()*2):-1;
     fireLeft=fireBaseIdx>=0?2:0; // burning base burns up to 2 non-water pieces
-    vineBodies=[];vineWrapBurned=[false,false];vineRound=null;
-    // Wood area: the boss fight (boss rush included, subStage 2) has
-    // vines on both bases; the two mob fights before it (3-1, 3-2)
-    // have vines on one base only, chosen per turn like the fire base.
-    if(stageIdx===2&&subStage===2)vineBaseEnabled=[true,true];
-    else if(stageIdx===2){const vi=Math.floor(Math.random()*2);vineBaseEnabled=[vi===0,vi===1];}
+    vineBodies=[];vineWrapBurned=[false,false];vineRounds=[];vinePending=[];
+    // Wood gimmick: boss fights (boss rush and chaos included) have
+    // vines on both bases; the two mob fights before the wood boss
+    // (3-1, 3-2) have vines on one base only, chosen per turn like
+    // the fire base.
+    if(hasGimmick('wood')&&(chaosMode||subStage===2))vineBaseEnabled=[true,true];
+    else if(hasGimmick('wood')){const vi=Math.floor(Math.random()*2);vineBaseEnabled=[vi===0,vi===1];}
     else vineBaseEnabled=[false,false];
     // No side walls: pieces that go past the edge simply fall.
     Composite.add(world,[...bases]);
@@ -520,10 +525,32 @@
       ballState.next.push(randomBallId([...ballState.current,...ballState.next]));
     }
   }
-  function gimmick(){return subStage===2?['fire','water','wood','light','dark'][stageIdx]:null;}
-  function vineActive(){return stageIdx===2;} // wood area: mob fights one vine base, boss both
-  function waterActive(){return gimmick()==='water'&&parts&&parts.cannon&&parts.cannon.hp>0;}
-  function lightActive(){return gimmick()==='light'&&parts&&parts.staff&&parts.staff.hp>0;}
+  const GIMMICK_TYPES=['fire','water','wood','light','dark'];
+  // Which stage gimmicks are on for the current fight. Normal areas
+  // have their own one gimmick in the boss fight (wood also covers
+  // its mob fights, one vine base); chaos mode instead stacks the
+  // gimmicks rolled for this fight, whatever boss it is.
+  function hasGimmick(name){
+    if(chaosMode)return chaosGimmicks.includes(name);
+    if(name==='wood')return stageIdx===2;
+    return subStage===2&&GIMMICK_TYPES[stageIdx]===name;
+  }
+  // Chaos roll: `count` distinct gimmicks out of the five, freshly
+  // rolled for every fight (nothing carries over from the last one).
+  function pickChaosGimmicks(count){
+    const pool=[...GIMMICK_TYPES];
+    for(let i=pool.length-1;i>0;i--){
+      const j=Math.floor(Math.random()*(i+1));
+      [pool[i],pool[j]]=[pool[j],pool[i]];
+    }
+    return pool.slice(0,count);
+  }
+  function vineActive(){return hasGimmick('wood');}
+  // A gimmick is disabled by destroying its part (water: cannon,
+  // light: staff). If this boss has no such part, it cannot be
+  // disabled and stays on for the whole fight (chaos mode).
+  function waterActive(){return hasGimmick('water')&&parts&&(!parts.cannon||parts.cannon.hp>0);}
+  function lightActive(){return hasGimmick('light')&&parts&&(!parts.staff||parts.staff.hp>0);}
   const WATER_TOP=BOARD_Y+(H-BOARD_Y)*0.3; // water fills lower 70% of board
   function isVictory(){
     if(!parts)return false;
@@ -534,7 +561,10 @@
   }
   // Wood gimmick (confirmed spec 2026-12-27):
   // - Vines are per-piece. Every placement is judged per base; each
-  //   base grows at most one vine per placement.
+  //   base grows at most one vine per placement. The judgement does
+  //   NOT run when the piece is released: it runs once, at the moment
+  //   the piece first touches a base or another placed piece. While
+  //   it is still falling untouched, nothing grows.
   // - If the placed piece touches a base, a vine grows one segment
   //   (VINE_SEG_H) from the upper-left-most contact point toward the
   //   piece center, pushing the piece if it reaches it. Touching both
@@ -556,7 +586,7 @@
   function vineEnd(seg){return{x:seg.x+seg.dx*seg.len,y:seg.y+seg.dy*seg.len};}
   function makeVineBody(seg){
     const cx=seg.x+seg.dx*seg.len/2,cy=seg.y+seg.dy*seg.len/2;
-    const b=Bodies.rectangle(cx,cy,seg.len,VINE_W,{isStatic:true,friction:.9,frictionStatic:1,restitution:.02,label:'vine',collisionFilter:{category:VINE_CAT,mask:0xFFFF}});
+    const b=Bodies.rectangle(cx,cy,seg.len,VINE_W,{isStatic:true,friction:.45,frictionStatic:.5,restitution:0,label:'vine',collisionFilter:{category:VINE_CAT,mask:0xFFFF}});
     Body.setAngle(b,Math.atan2(seg.dy,seg.dx));
     b.plugin={kind:'vine',seg};
     return b;
@@ -619,8 +649,8 @@
   // so a piece placed right onto a base counts even before physics
   // settles it). Includes collision supports, near vertices of both
   // shapes, edge crossings and the closest-point pair.
-  function contactPoints(piece,base){
-    const pts=[],TOL=6;
+  function contactPoints(piece,base,tol=6){
+    const pts=[],TOL=tol;
     bodyParts(piece).forEach(part=>Query.collides(part,[base]).forEach(c=>{
       (c.supports||[]).forEach(pt=>{if(pt)pts.push({x:pt.x,y:pt.y});});
     }));
@@ -643,7 +673,7 @@
   function growVineForBase(i,piece){
     if(!vineBaseEnabled[i])return false; // no vine gimmick on this base
     if(vineWrapBurned[i])return false; // disabled base grows nothing
-    const base=bases[i],pts=contactPoints(piece,base);
+    const base=bases[i],pts=contactPoints(piece,base,2);
     if(pts.length){
       // upper-left-most contact point, grow toward the piece center
       pts.sort((a,b)=>(a.x+a.y)-(b.x+b.y)||a.x-b.x);
@@ -661,10 +691,34 @@
     }
     return true;
   }
+  function judgeVinesForPiece(piece){
+    const round={piece,grown:[false,false],frames:120};
+    vineRounds.push(round);
+    bases.forEach((base,i)=>{round.grown[i]=vineBaseEnabled[i]?growVineForBase(i,piece):true;});
+  }
   function onPiecePlacedVines(piece){
     if(!vineActive()||piece.plugin.color==='red')return;
-    vineRound={piece,grown:[false,false],frames:120};
-    bases.forEach((base,i)=>{vineRound.grown[i]=vineBaseEnabled[i]?growVineForBase(i,piece):true;});
+    // Released is not judged yet: queue it and judge at the moment it
+    // first touches a base or another placed piece (updateVines).
+    if(!vinePending.includes(piece))vinePending.push(piece);
+  }
+  function pieceTouchesForVine(piece){
+    if(bases.some(base=>contactPoints(piece,base,2).length))return true;
+    return pieces.some(other=>other!==piece&&other.plugin.released&&!other.plugin.burned&&
+      contactPoints(piece,other,2).length);
+  }
+  function updateVinePending(){
+    if(!vinePending.length)return;
+    // Once the countdown has resolved the turn is being judged and
+    // presented; a piece that never touched anything grows nothing.
+    if(phase==='resolve'||phase==='over'){vinePending=[];return;}
+    const still=[];
+    vinePending.forEach(piece=>{
+      if(piece.plugin.burned||piece.position.y>1400)return; // gone: no judgement
+      if(pieceTouchesForVine(piece))judgeVinesForPiece(piece);
+      else still.push(piece);
+    });
+    vinePending=still;
   }
   function vineTouchesBase(seg,base){
     const a={x:seg.x,y:seg.y},b=vineEnd(seg);
@@ -726,24 +780,27 @@
         }
       });
     });
+    // first-touch judgement for released pieces (not at release time)
+    updateVinePending();
     // growth: extend one segment-length, then stop
     vineBodies.forEach(seg=>{
       if(seg.burned||seg.len>=seg.targetLen)return;
-      seg.len=Math.min(seg.targetLen,seg.len+4); // ~240px/s growth
+      seg.len=Math.min(seg.targetLen,seg.len+1); // ~60px/s growth (gentle push, not a fling)
       Composite.remove(world,seg.body);
       seg.body=makeVineBody(seg);Composite.add(world,seg.body);
       pieces.forEach(pc=>{if(pc.plugin.released&&!pc.isStatic&&pc.plugin.color!=='red')Sleeping.set(pc,false);});
     });
     // chain: a pushed piece touching a base that has not grown a vine
     // this placement makes that base grow one by the same rules
-    if(vineRound&&vineRound.frames>0){
-      vineRound.frames--;
+    vineRounds=vineRounds.filter(round=>round.frames>0);
+    vineRounds.forEach(round=>{
+      round.frames--;
       bases.forEach((base,i)=>{
-        if(vineRound.grown[i]||vineWrapBurned[i])return;
-        const toucher=pieces.find(pc=>pc.plugin.released&&!pc.plugin.burned&&pc.plugin.color!=='red'&&contactPoints(pc,base).length);
-        if(toucher)vineRound.grown[i]=growVineForBase(i,toucher);
+        if(round.grown[i]||vineWrapBurned[i])return;
+        const toucher=pieces.find(pc=>pc.plugin.released&&!pc.plugin.burned&&pc.plugin.color!=='red'&&contactPoints(pc,base,2).length);
+        if(toucher)round.grown[i]=growVineForBase(i,toucher);
       });
-    }
+    });
     // Explicit push-out: vines must not overlap pieces. A piece wedged
     // between a vine and a base can sleep overlapped, so nudge it out
     // away from the vine (along the growth direction when the vine
@@ -760,9 +817,13 @@
         let dx=pc.position.x-close.point.x,dy=pc.position.y-close.point.y;
         const d=Math.hypot(dx,dy);
         if(d<10){dx=seg.dx;dy=seg.dy;}else{dx/=d;dy/=d;}
-        const step=Math.min(14,depth);
+        const step=Math.min(1.5,depth*.25);
         Body.setPosition(pc,{x:pc.position.x+dx*step,y:pc.position.y+dy*step});
-        Body.setVelocity(pc,{x:pc.velocity.x+dx*1.5,y:pc.velocity.y+dy*1.5});
+        // only a small nudge, capped so repeated frames cannot build
+        // up fling velocity along the push direction
+        const vn=pc.velocity.x*dx+pc.velocity.y*dy;
+        const delta=Math.min(.08,Math.max(0,.5-vn));
+        Body.setVelocity(pc,{x:pc.velocity.x+dx*delta,y:pc.velocity.y+dy*delta});
       });
     });
   }
@@ -793,10 +854,16 @@
     if(spStock>0)pieces.push(makeSPBall(SP_SPOT[0],SP_SPOT[1]));
     Composite.add(world,pieces);
   }
-  function setupEncounter(area,sub,bossOnly=false){
+  function setupEncounter(area,sub,bossOnly=false,fightIdx=null){
     stageIdx=area;subStage=sub;
+    if(fightIdx!==null)rushStage=fightIdx;
+    // Chaos: fight N stacks N random gimmicks, re-rolled from
+    // scratch each fight (the previous fight's set is not kept).
+    // The boss is chaosOrder[rushStage], so the gimmick count
+    // follows the fight number, not which boss showed up.
+    chaosGimmicks=chaosMode?pickChaosGimmicks(rushStage+1):[];
     const boss=BOSSES[area];
-    encounterLabel=bossRush?`ボスラッシュ ${area+1}戦目`:`ステージ${area+1}-${sub+1}`;
+    encounterLabel=chaosMode?`カオス ${rushStage+1}戦目`:bossRush?`ボスラッシュ ${rushStage+1}戦目`:`ステージ${area+1}-${sub+1}`;
     turn=1;gravityFade=0;
     flagStacks=0;flagDelayTurns=0;reflectActive=false;mirrorActed=false;partyFlash={};
     enemyDownTurns=0;dotState=null;
@@ -820,7 +887,7 @@
         BOSS.parts.mobR={name:elite.name,hp:MOB_HP[2],max:MOB_HP[2],count:2,atk:MOB_ATK[2],isMob:true,mobId:elite.id};
       }
       target='chest';
-      gravityBoost=(area===4); // dark boss: x3 gravity from the start
+      gravityBoost=hasGimmick('dark'); // dark gimmick: x3 gravity from the start
     }
     PART_POS=BOSS.pos;
     parts=JSON.parse(JSON.stringify(BOSS.parts));
@@ -831,7 +898,7 @@
   }
   function setupStage(idx){setupEncounter(idx,0);}
   function resetGame(area=0){
-    battleRunId++;bossRush=false;
+    battleRunId++;bossRush=false;chaosMode=false;chaosGimmicks=[];chaosOrder=[];
     partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;
     // A stage is one area run: always start at x-1 with full HP, then
     // carry HP through x-2 and the x-3 boss fight.
@@ -844,15 +911,34 @@
     partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;
     // Five bosses in a row, each with its stage gimmick, no mobs.
     // Ally HP (and barrier/SP) carry through the whole rush.
-    bossRush=true;allyHP=allyMax;barrier=0;screen='battle';spGauge=0;spStock=0;
+    bossRush=true;chaosMode=false;chaosGimmicks=[];chaosOrder=[];
+    allyHP=allyMax;barrier=0;screen='battle';spGauge=0;spStock=0;
     atkBuffStacks=0;atkBuffTurns=0;enemyDownTurns=0;dotState=null;
-    setupEncounter(0,2,true);
+    setupEncounter(0,2,true,0);
+  }
+  function startChaos(){
+    battleRunId++;
+    partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;
+    // Boss rush skeleton (5 bosses solo, HP/barrier/SP carried),
+    // but the boss order is shuffled (each of the 5 bosses, one
+    // per color, appears exactly once) and the stage gimmicks are
+    // random and stack up: fight 1 has 1 gimmick, fight 2 has 2,
+    // ... fight 5 has all 5, re-rolled from scratch every fight.
+    bossRush=true;chaosMode=true;
+    chaosOrder=[0,1,2,3,4];
+    for(let i=chaosOrder.length-1;i>0;i--){
+      const j=Math.floor(Math.random()*(i+1));
+      [chaosOrder[i],chaosOrder[j]]=[chaosOrder[j],chaosOrder[i]];
+    }
+    allyHP=allyMax;barrier=0;screen='battle';spGauge=0;spStock=0;
+    atkBuffStacks=0;atkBuffTurns=0;enemyDownTurns=0;dotState=null;
+    setupEncounter(chaosOrder[0],2,true,0);
   }
   function openStageSelect(){
     partySelectOpen=false;partyDraftIds=null;partySelectMsg='';
     stageSelectOpen=true;
   }
-  function toHome(){battleRunId++;bossRush=false;if(cutinFinish)cutinFinish();screen='home';phase='play';dragging=null;topZoom=0;topZoomAnim=null;partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;}
+  function toHome(){battleRunId++;bossRush=false;chaosMode=false;chaosGimmicks=[];chaosOrder=[];if(cutinFinish)cutinFinish();screen='home';phase='play';dragging=null;topZoom=0;topZoomAnim=null;partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;}
   // ---- drawing ----
   function drawChecker(){
     const s=60;
@@ -1440,10 +1526,11 @@
   // Stage select is per area: choosing a stage starts at x-1 and runs
   // mob -> mob -> boss as one continuous run. Mid-area starts are not
   // offered; clearing x-3 returns to the home screen.
-  const STAGE_SELECT={x:24,y:84,w:672,h:920};
+  const STAGE_SELECT={x:24,y:64,w:672,h:1040};
   const STAGE_ROW_Y0=196,STAGE_ROW_H=102,STAGE_ROW_DY=116;
   const RUSH_BTN={x:48,y:STAGE_ROW_Y0+5*STAGE_ROW_DY,w:624,h:STAGE_ROW_H};
-  const STAGE_BACK_BTN={x:36,y:902,w:648,h:64};
+  const CHAOS_BTN={x:48,y:STAGE_ROW_Y0+6*STAGE_ROW_DY,w:624,h:STAGE_ROW_H};
+  const STAGE_BACK_BTN={x:36,y:1018,w:648,h:64};
   function stageButtonRect(area){
     return{x:64,y:STAGE_ROW_Y0+area*STAGE_ROW_DY+44,w:592,h:48};
   }
@@ -1514,6 +1601,27 @@
       ctx.fillText('ボス単体＋ギミック 5連戦（HP引き継ぎ）',rb.x+rb.w/2,rb.y+86);
       ctx.shadowBlur=0;
     }
+    { // chaos row, below boss rush
+      const rb=CHAOS_BTN;
+      const g=ctx.createLinearGradient(0,rb.y,0,rb.y+rb.h);
+      g.addColorStop(0,'#581c87');g.addColorStop(1,'#1e1b4b');
+      ctx.fillStyle=g;ctx.strokeStyle='#d4af37';ctx.lineWidth=3;
+      ctx.beginPath();ctx.roundRect(rb.x,rb.y,rb.w,rb.h,16);ctx.fill();ctx.stroke();
+      ctx.strokeStyle='rgba(255,255,255,.45)';ctx.lineWidth=1.5;
+      ctx.beginPath();ctx.roundRect(rb.x+6,rb.y+6,rb.w-12,rb.h-12,12);ctx.stroke();
+      BOSSES.forEach((boss,i)=>{
+        ctx.fillStyle=COLORS[boss.color].main;
+        ctx.beginPath();ctx.arc(rb.x+rb.w/2+(i-2)*44,rb.y+24+(i%2?5:-5),11,0,Math.PI*2);ctx.fill();
+        ctx.strokeStyle='rgba(255,255,255,.85)';ctx.lineWidth=2;ctx.stroke();
+      });
+      ctx.fillStyle='#fff';ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.shadowColor='rgba(0,0,0,.65)';ctx.shadowBlur=4;
+      ctx.font='900 34px "Hiragino Mincho ProN","Yu Mincho",serif';
+      ctx.fillText('カオスモード',rb.x+rb.w/2,rb.y+58);
+      ctx.font='700 16px sans-serif';ctx.fillStyle='#fde68a';
+      ctx.fillText('ランダムギミック1→5個 5連戦（HP引き継ぎ）',rb.x+rb.w/2,rb.y+86);
+      ctx.shadowBlur=0;
+    }
     drawPartySelectButton(STAGE_BACK_BTN,'戻る',true,false);
     ctx.restore();ctx.textAlign='left';
   }
@@ -1523,6 +1631,7 @@
     const hit=b=>p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h;
     if(hit(STAGE_BACK_BTN)){stageSelectOpen=false;return true;}
     if(hit(RUSH_BTN)){startBossRush();return true;}
+    if(hit(CHAOS_BTN)){startChaos();return true;}
     for(let area=0;area<BOSSES.length;area++){
       if(hit(stageButtonRect(area))){resetGame(area);return true;}
     }
@@ -1775,7 +1884,7 @@
     if(screen==='areaclear'||screen==='defeat'||screen==='stageclear'){
       ctx.fillStyle='rgba(2,6,23,.55)';ctx.fillRect(0,0,W,H);
       ctx.fillStyle='#fff';ctx.font='900 64px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
-      ctx.fillText(screen==='areaclear'?(bossRush?'ボスラッシュクリア':`ステージ${stageIdx+1}クリア`):screen==='stageclear'?(bossRush?`${BOSS.name}撃破！`:`${encounterLabel}クリア`):'敗北…',W/2,H/2-40);
+      ctx.fillText(screen==='areaclear'?(chaosMode?'カオスクリア':bossRush?'ボスラッシュクリア':`ステージ${stageIdx+1}クリア`):screen==='stageclear'?(bossRush?`${BOSS.name}撃破！`:`${encounterLabel}クリア`):'敗北…',W/2,H/2-40);
       ctx.font='700 34px sans-serif';
       ctx.fillText(screen==='stageclear'?'次へ進む▼':'ホームに戻る▼',W/2,H/2+45);
       ctx.textAlign='left';
@@ -2013,7 +2122,7 @@
       await playDefeatFx();
       await animateTopZoom(0,400);
       if(runId!==battleRunId)return;
-      if(bossRush){screen=stageIdx>=4?'areaclear':'stageclear';phase='over';log(stageIdx>=4?'ボスラッシュクリア！':`${BOSS.name}撃破！`);}
+      if(bossRush){screen=rushStage>=4?'areaclear':'stageclear';phase='over';log(rushStage>=4?(chaosMode?'カオスクリア！':'ボスラッシュクリア！'):`${BOSS.name}撃破！`);}
       else if(subStage>=2){screen='areaclear';phase='over';log(`ステージ${stageIdx+1}クリア！`);}
       else{log(`${encounterLabel}クリア！`);screen='stageclear';phase='over';}
       return;
@@ -2172,7 +2281,7 @@
     }else{ // newton
       if(parts.apple.hp>0){
         parts.apple.count--;
-        gravityBoost=true; // dark gimmick: gravity from the very start
+        gravityBoost=hasGimmick('dark'); // dark gimmick: gravity from the very start
         if(parts.apple.count<=0)parts.apple.count=1;
       }else gravityBoost=false;
       if(parts.staff.hp>0){
@@ -2227,7 +2336,7 @@
   }
   canvas.addEventListener('pointerdown',e=>{
     if(screen==='home'){if(stageSelectOpen){stageSelectHit(e);e.preventDefault();return;}if(partySelectOpen){partySelectHit(e);e.preventDefault();return;}if(menuHit(e)){e.preventDefault();return;}if(partyPanelHit(e)){e.preventDefault();return;}if(titleStartHit(e))openStageSelect();e.preventDefault();return;}
-    if(screen==='stageclear'){if(bossRush){screen='battle';setupEncounter(stageIdx+1,2,true);}else if(subStage<2){screen='battle';setupEncounter(stageIdx,subStage+1);}else toHome();e.preventDefault();return;}
+    if(screen==='stageclear'){if(bossRush){screen='battle';const nf=rushStage+1;setupEncounter(chaosMode?chaosOrder[nf]:stageIdx+1,2,true,nf);}else if(subStage<2){screen='battle';setupEncounter(stageIdx,subStage+1);}else toHome();e.preventDefault();return;}
     if(screen==='areaclear'||screen==='defeat'){toHome();e.preventDefault();return;}
     const p=pointerPos(e);
     if(phase!=='over'){
@@ -2286,7 +2395,7 @@
     Body.setVelocity(body,{x:0,y:0});Body.setAngularVelocity(body,0);
     Sleeping.set(body,false);
     placedCount++;lockUntil=performance.now()+450;
-    onPiecePlacedVines(body); // wood: per-base vine judgement per placement
+    onPiecePlacedVines(body); // wood: queue vine judgement for first touch (not at release)
     if(body.plugin.isBall)onBallUsed(body);
     if(placedCount>=5){
       phase='countdown';countdown=5.05;
@@ -2365,8 +2474,10 @@
         }
       });
       updateVines(); // wood gimmick: growth pushes pieces, red burns touched vines
-      // water gimmick physics (until cannon destroyed)
+      // water gimmick physics (until cannon destroyed; in chaos
+      // mode a boss without a cannon keeps the water all fight)
       if(waterActive()){
+        const gScale=gravityBoost?3:1; // water+dark: buoyancy scales with gravity
         pieces.forEach(b=>{
           if(!b.plugin.released||b.plugin.burned||b.isStatic)return;
           const isRound=b.plugin.isBall||b.plugin.shape==='circle';
@@ -2384,14 +2495,14 @@
             const r=(b.bounds.max.y-b.bounds.min.y)/2;
             const frac=Math.max(0,Math.min(1,(b.bounds.max.y-WATER_TOP)/(2*r)));
             if(frac>0){
-              Body.applyForce(b,b.position,{x:0,y:-b.mass*0.001*1.6*frac});
+              Body.applyForce(b,b.position,{x:0,y:-b.mass*0.001*1.6*frac*gScale});
               const vy=b.velocity.y*(b.velocity.y>0?0.94:(frac<0.7?0.92:0.97)); // extra drag near surface, no jumping out
               Body.setVelocity(b,{x:b.velocity.x*0.97,y:Math.max(-7,vy)});
               if(b.isSleeping)Sleeping.set(b,false);
             }
           }else if(b.plugin.color!=='green'){
             // non-wood gravity drastically reduced in water
-            if(b.bounds.max.y>WATER_TOP)Body.applyForce(b,b.position,{x:0,y:-b.mass*0.001*0.90});
+            if(b.bounds.max.y>WATER_TOP)Body.applyForce(b,b.position,{x:0,y:-b.mass*0.001*0.90*gScale});
           }
         });
       }
