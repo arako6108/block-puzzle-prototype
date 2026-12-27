@@ -139,7 +139,7 @@
   let defeatFx=null; // {start,dur} boss defeat effect before the clear screen
   let stageIdx=0, subStage=0; // area 0..4, sub 0=mob x3,1=mob x2,2=boss+elite x2
   let encounterLabel='ステージ1-1';
-  let fireBaseIdx=-1,fireLeft=0,vineBodies=[],vineWrapBurned=[false,false];
+  let fireBaseIdx=-1,fireLeft=0,vineBodies=[],vineWrapBurned=[false,false],vineRound=null,vineBaseEnabled=[false,false];
   let bossRush=false; // boss-rush mode: 5 bosses solo, gimmicks on, HP carried
   const VINE_CAT=0x0002; // collision category for vine bodies (red pieces exclude it)
   let playerName=localStorage.getItem('ijinPlayerName')||'プレイヤー';
@@ -497,7 +497,13 @@
     bases=[makeBase(190,flatSide===0),makeBase(450,flatSide===1)];
     fireBaseIdx=(subStage===2&&stageIdx===0)?Math.floor(Math.random()*2):-1;
     fireLeft=fireBaseIdx>=0?2:0; // burning base burns up to 2 non-water pieces
-    vineBodies=[];vineWrapBurned=[false,false];
+    vineBodies=[];vineWrapBurned=[false,false];vineRound=null;
+    // Wood area: the boss fight (boss rush included, subStage 2) has
+    // vines on both bases; the two mob fights before it (3-1, 3-2)
+    // have vines on one base only, chosen per turn like the fire base.
+    if(stageIdx===2&&subStage===2)vineBaseEnabled=[true,true];
+    else if(stageIdx===2){const vi=Math.floor(Math.random()*2);vineBaseEnabled=[vi===0,vi===1];}
+    else vineBaseEnabled=[false,false];
     // No side walls: pieces that go past the edge simply fall.
     Composite.add(world,[...bases]);
   }
@@ -515,6 +521,7 @@
     }
   }
   function gimmick(){return subStage===2?['fire','water','wood','light','dark'][stageIdx]:null;}
+  function vineActive(){return stageIdx===2;} // wood area: mob fights one vine base, boss both
   function waterActive(){return gimmick()==='water'&&parts&&parts.cannon&&parts.cannon.hp>0;}
   function lightActive(){return gimmick()==='light'&&parts&&parts.staff&&parts.staff.hp>0;}
   const WATER_TOP=BOARD_Y+(H-BOARD_Y)*0.3; // water fills lower 70% of board
@@ -525,72 +532,237 @@
     // flanking elites or other parts are still alive.
     return parts.chest.hp<=0;
   }
-  // Wood gimmick: vines start wrapped around both bases (display).
-  // Each placed (non-red) piece grows one more vine segment up from
-  // the center between the bases. Segments are static physics bodies
-  // that grow gradually, so they push pieces aside instead of
-  // overlapping them. Red pieces never collide with vines (collision
-  // filter) and burn any vine segment / wrapped vine they touch.
+  // Wood gimmick (confirmed spec 2026-12-27):
+  // - Vines are per-piece. Every placement is judged per base; each
+  //   base grows at most one vine per placement.
+  // - If the placed piece touches a base, a vine grows one segment
+  //   (VINE_SEG_H) from the upper-left-most contact point toward the
+  //   piece center, pushing the piece if it reaches it. Touching both
+  //   bases grows one vine from each. Vines never overlap pieces;
+  //   overlapping a base is fine.
+  // - If the piece does not touch a base, that base's vine extends
+  //   straight up from the tip of its latest vine, or from the base
+  //   center if none has grown yet.
+  // - If a pushed piece then touches a base that has not grown a vine
+  //   this placement, that base grows one by the same rules.
+  // - Red pieces / red special balls are never affected by vines;
+  //   the instant red touches a vine, that vine and everything
+  //   connected to it (vines and bases, transitively) burns and is
+  //   disabled. A disabled base grows no new vines.
+  // - Special balls and the SP ball count as pieces for vine growth.
+  // - Scope: wood-area mob fights (3-1, 3-2) have vines on one base
+  //   only; the boss fight (3-3 and boss rush) has them on both.
   const VINE_SEG_H=76,VINE_W=22;
-  function vineRootY(){return Math.max(bases[0].bounds.max.y,bases[1].bounds.max.y);}
-  function growVine(){
-    if(gimmick()!=='wood')return;
-    const idx=vineBodies.length;
-    const bottom=vineRootY()-idx*VINE_SEG_H,h0=8;
-    const b=Bodies.rectangle(W/2,bottom-h0/2,VINE_W,h0,{isStatic:true,friction:.9,frictionStatic:1,restitution:.02,label:'vine',collisionFilter:{category:VINE_CAT,mask:0xFFFF}});
-    b.plugin={kind:'vine',idx,bottom,h:h0,targetH:VINE_SEG_H,disabled:false};
-    vineBodies.push(b);Composite.add(world,b);
+  function vineEnd(seg){return{x:seg.x+seg.dx*seg.len,y:seg.y+seg.dy*seg.len};}
+  function makeVineBody(seg){
+    const cx=seg.x+seg.dx*seg.len/2,cy=seg.y+seg.dy*seg.len/2;
+    const b=Bodies.rectangle(cx,cy,seg.len,VINE_W,{isStatic:true,friction:.9,frictionStatic:1,restitution:.02,label:'vine',collisionFilter:{category:VINE_CAT,mask:0xFFFF}});
+    Body.setAngle(b,Math.atan2(seg.dy,seg.dx));
+    b.plugin={kind:'vine',seg};
+    return b;
+  }
+  function addVine(baseIdx,sx,sy,dx,dy){
+    const seg={baseIdx,x:sx,y:sy,dx,dy,len:8,targetLen:VINE_SEG_H,burned:false,body:null};
+    seg.body=makeVineBody(seg);
+    vineBodies.push(seg);Composite.add(world,seg.body);
     pieces.forEach(pc=>{if(pc.plugin.released&&!pc.isStatic&&pc.plugin.color!=='red')Sleeping.set(pc,false);});
+    return seg;
+  }
+  function bodyParts(body){return body.parts.length>1?body.parts.slice(1):body.parts;}
+  function bodyEdges(body){
+    const edges=[];
+    bodyParts(body).forEach(part=>{
+      const vs=part.vertices;
+      for(let i=0;i<vs.length;i++)edges.push([vs[i],vs[(i+1)%vs.length]]);
+    });
+    return edges;
+  }
+  function ptSegClosest(p,a,b){
+    const abx=b.x-a.x,aby=b.y-a.y,len2=abx*abx+aby*aby||1;
+    let t=((p.x-a.x)*abx+(p.y-a.y)*aby)/len2;t=Math.max(0,Math.min(1,t));
+    const q={x:a.x+abx*t,y:a.y+aby*t};
+    return{point:q,dist:Math.hypot(p.x-q.x,p.y-q.y)};
+  }
+  function segSegClosest(a,b,c,d){
+    // returns closest points between segments ab and cd
+    let best=null;
+    const cand=[[ptSegClosest(a,c,d),a],[ptSegClosest(b,c,d),b]];
+    cand.forEach(([r,p])=>{if(!best||r.dist<best.dist)best={dist:r.dist,p1:p,p2:r.point};});
+    [[ptSegClosest(c,a,b),c],[ptSegClosest(d,a,b),d]].forEach(([r,p])=>{
+      if(r.dist<best.dist)best={dist:r.dist,p1:r.point,p2:p};
+    });
+    return best;
+  }
+  function segIntersect(a,b,c,d){
+    const r={x:b.x-a.x,y:b.y-a.y},s={x:d.x-c.x,y:d.y-c.y};
+    const den=r.x*s.y-r.y*s.x;if(Math.abs(den)<1e-9)return null;
+    const t=((c.x-a.x)*s.y-(c.y-a.y)*s.x)/den,u=((c.x-a.x)*r.y-(c.y-a.y)*r.x)/den;
+    if(t<0||t>1||u<0||u>1)return null;
+    return{x:a.x+r.x*t,y:a.y+r.y*t};
+  }
+  function ptInBody(p,body){
+    return bodyParts(body).some(part=>{
+      const vs=part.vertices;let inside=false;
+      for(let i=0,j=vs.length-1;i<vs.length;j=i++){
+        if(((vs[i].y>p.y)!==(vs[j].y>p.y))&&(p.x<(vs[j].x-vs[i].x)*(p.y-vs[i].y)/(vs[j].y-vs[i].y)+vs[i].x))inside=!inside;
+      }
+      return inside;
+    });
+  }
+  function ptBodyDist(p,body){
+    if(ptInBody(p,body))return 0;
+    let d=Infinity;
+    bodyEdges(body).forEach(([a,b])=>{d=Math.min(d,ptSegClosest(p,a,b).dist);});
+    return d;
+  }
+  // Contact points between a piece and a base (touching = within 6px,
+  // so a piece placed right onto a base counts even before physics
+  // settles it). Includes collision supports, near vertices of both
+  // shapes, edge crossings and the closest-point pair.
+  function contactPoints(piece,base){
+    const pts=[],TOL=6;
+    bodyParts(piece).forEach(part=>Query.collides(part,[base]).forEach(c=>{
+      (c.supports||[]).forEach(pt=>{if(pt)pts.push({x:pt.x,y:pt.y});});
+    }));
+    bodyParts(piece).forEach(part=>part.vertices.forEach(v=>{
+      if(ptBodyDist(v,base)<=TOL)pts.push({x:v.x,y:v.y});
+    }));
+    bodyParts(base).forEach(part=>part.vertices.forEach(v=>{
+      if(ptBodyDist(v,piece)<=TOL)pts.push({x:v.x,y:v.y});
+    }));
+    let closest=null;
+    bodyEdges(piece).forEach(([a,b])=>bodyEdges(base).forEach(([c,d])=>{
+      const hit=segIntersect(a,b,c,d);
+      if(hit)pts.push(hit);
+      const r=segSegClosest(a,b,c,d);
+      if(!closest||r.dist<closest.dist)closest=r;
+    }));
+    if(closest&&closest.dist<=TOL)pts.push({x:(closest.p1.x+closest.p2.x)/2,y:(closest.p1.y+closest.p2.y)/2});
+    return pts;
+  }
+  function growVineForBase(i,piece){
+    if(!vineBaseEnabled[i])return false; // no vine gimmick on this base
+    if(vineWrapBurned[i])return false; // disabled base grows nothing
+    const base=bases[i],pts=contactPoints(piece,base);
+    if(pts.length){
+      // upper-left-most contact point, grow toward the piece center
+      pts.sort((a,b)=>(a.x+a.y)-(b.x+b.y)||a.x-b.x);
+      const sx=pts[0].x,sy=pts[0].y;
+      let dx=piece.position.x-sx,dy=piece.position.y-sy;
+      const d=Math.hypot(dx,dy);
+      if(d<1){dx=0;dy=-1;}else{dx/=d;dy/=d;}
+      addVine(i,sx,sy,dx,dy);
+    }else{
+      // no contact: extend straight up from this base's latest vine
+      // tip, or from the base center if none has grown yet
+      const prev=[...vineBodies].reverse().find(seg=>seg.baseIdx===i&&!seg.burned);
+      const start=prev?vineEnd(prev):{x:base.position.x,y:base.position.y};
+      addVine(i,start.x,start.y,0,-1);
+    }
+    return true;
+  }
+  function onPiecePlacedVines(piece){
+    if(!vineActive()||piece.plugin.color==='red')return;
+    vineRound={piece,grown:[false,false],frames:120};
+    bases.forEach((base,i)=>{vineRound.grown[i]=vineBaseEnabled[i]?growVineForBase(i,piece):true;});
+  }
+  function vineTouchesBase(seg,base){
+    const a={x:seg.x,y:seg.y},b=vineEnd(seg);
+    if(ptBodyDist(a,base)<=VINE_W/2+2||ptBodyDist(b,base)<=VINE_W/2+2)return true;
+    return bodyEdges(base).some(([c,d])=>segSegClosest(a,b,c,d).dist<=VINE_W/2+2);
+  }
+  function vinesTouch(s1,s2){
+    const a={x:s1.x,y:s1.y},b=vineEnd(s1),c={x:s2.x,y:s2.y},d=vineEnd(s2);
+    return segSegClosest(a,b,c,d).dist<=VINE_W; // widths overlap/touch
+  }
+  // Burn a vine or base and everything connected to it, transitively.
+  function burnVineNetwork(seedSeg,seedBaseIdx,px,py){
+    const burnSegs=new Set(),burnBases=new Set(),queue=[];
+    if(seedSeg)queue.push({seg:seedSeg});
+    if(seedBaseIdx>=0)queue.push({base:seedBaseIdx});
+    while(queue.length){
+      const node=queue.shift();
+      if(node.seg){
+        if(burnSegs.has(node.seg))continue;
+        burnSegs.add(node.seg);
+        queue.push({base:node.seg.baseIdx});
+        bases.forEach((base,i)=>{if(vineTouchesBase(node.seg,base))queue.push({base:i});});
+        vineBodies.forEach(other=>{
+          if(other!==node.seg&&!other.burned&&!burnSegs.has(other)&&vinesTouch(node.seg,other))queue.push({seg:other});
+        });
+      }else{
+        if(burnBases.has(node.base))continue;
+        burnBases.add(node.base);
+        vineBodies.forEach(seg=>{
+          if(seg.burned||burnSegs.has(seg))return;
+          if(seg.baseIdx===node.base||vineTouchesBase(seg,bases[node.base]))queue.push({seg});
+        });
+      }
+    }
+    let newly=false;
+    burnSegs.forEach(seg=>{
+      if(!seg.burned){seg.burned=true;newly=true;if(seg.body)Composite.remove(world,seg.body);}
+    });
+    burnBases.forEach(i=>{if(!vineWrapBurned[i]){vineWrapBurned[i]=true;newly=true;}});
+    if(newly)popup(px,py,'蔓を焼いた','#fca5a5');
   }
   function updateVines(){
-    if(gimmick()!=='wood')return;
-    vineBodies.forEach(b=>{
-      if(b.plugin.disabled||b.plugin.h>=b.plugin.targetH)return;
-      const nh=Math.min(b.plugin.targetH,b.plugin.h+4); // ~240px/s growth
-      Body.scale(b,1,nh/b.plugin.h);b.plugin.h=nh;
-      Body.setPosition(b,{x:W/2,y:b.plugin.bottom-nh/2});
-      pieces.forEach(pc=>{if(pc.plugin.released&&!pc.isStatic&&pc.plugin.color!=='red')Sleeping.set(pc,false);});
-    });
-    // Explicit push-out: a piece wedged between a vine and a base can
-    // sleep in an overlapped state, so nudge overlapped pieces out
-    // (up if they sit on the tip, otherwise away from the center).
-    pieces.forEach(pc=>{
-      if(!pc.plugin.released||pc.plugin.burned||pc.isStatic||pc.plugin.color==='red')return;
-      vineBodies.forEach(b=>{
-        if(b.plugin.disabled)return;
-        let depth=0;
-        pc.parts.forEach(part=>Query.collides(part,[b]).forEach(c=>{depth=Math.max(depth,c.depth||0);}));
-        if(depth<=2)return;
-        Sleeping.set(pc,false);
-        const up=pc.position.y<b.bounds.min.y+10;
-        let dx=up?0:(pc.position.x>=W/2?1:-1);
-        // wedged against a base on the escape side: escape the other way
-        if(dx>0&&pc.bounds.max.x>bases[1].bounds.min.x-10&&pc.bounds.max.y>bases[1].bounds.min.y)dx=-1;
-        if(dx<0&&pc.bounds.min.x<bases[0].bounds.max.x+10&&pc.bounds.max.y>bases[0].bounds.min.y)dx=1;
-        if(Math.abs(pc.position.x-W/2)<20&&dx===0)dx=pc.bounds.max.x>bases[1].bounds.min.x-10?-1:1;
-        const dy=up?-1:-0.5;
-        const step=Math.min(14,depth);
-        Body.setPosition(pc,{x:pc.position.x+dx*step,y:pc.position.y+dy*step});
-        Body.setVelocity(pc,{x:pc.velocity.x+dx*1.5,y:Math.min(pc.velocity.y,-3)});
-      });
-    });
-    // red burns vines it touches (it passes through them physically)
+    if(!vineActive())return;
+    // red burns the vine network it touches (it passes through vines
+    // physically via the collision filter)
     pieces.forEach(pc=>{
       if(!pc.plugin.released||pc.plugin.burned||pc.plugin.color!=='red')return;
-      vineBodies.forEach(b=>{
-        if(b.plugin.disabled)return;
-        const overlap=pc.bounds.min.x<b.bounds.max.x&&pc.bounds.max.x>b.bounds.min.x&&pc.bounds.min.y<b.bounds.max.y&&pc.bounds.max.y>b.bounds.min.y;
-        if(overlap&&pc.parts.some(part=>Query.collides(part,[b]).length>0)){
-          b.plugin.disabled=true;Composite.remove(world,b);
-          popup(b.position.x,b.bounds.min.y-24,'蔓を焼いた','#fca5a5');
+      vineBodies.forEach(seg=>{
+        if(seg.burned||!seg.body)return;
+        if(bodyParts(pc).some(part=>Query.collides(part,[seg.body]).length>0)){
+          burnVineNetwork(seg,-1,seg.x,Math.min(seg.y,vineEnd(seg).y)-24);
         }
       });
       bases.forEach((base,i)=>{
         if(vineWrapBurned[i])return;
-        if(pc.parts.some(part=>Query.collides(part,[base]).length>0)){
-          vineWrapBurned[i]=true;
-          popup(base.position.x,base.bounds.min.y-24,'蔓を焼いた','#fca5a5');
+        if(!vineBaseEnabled[i]&&!vineBodies.some(seg=>!seg.burned&&vineTouchesBase(seg,base)))return;
+        if(bodyParts(pc).some(part=>Query.collides(part,[base]).length>0)){
+          burnVineNetwork(null,i,base.position.x,base.bounds.min.y-24);
         }
+      });
+    });
+    // growth: extend one segment-length, then stop
+    vineBodies.forEach(seg=>{
+      if(seg.burned||seg.len>=seg.targetLen)return;
+      seg.len=Math.min(seg.targetLen,seg.len+4); // ~240px/s growth
+      Composite.remove(world,seg.body);
+      seg.body=makeVineBody(seg);Composite.add(world,seg.body);
+      pieces.forEach(pc=>{if(pc.plugin.released&&!pc.isStatic&&pc.plugin.color!=='red')Sleeping.set(pc,false);});
+    });
+    // chain: a pushed piece touching a base that has not grown a vine
+    // this placement makes that base grow one by the same rules
+    if(vineRound&&vineRound.frames>0){
+      vineRound.frames--;
+      bases.forEach((base,i)=>{
+        if(vineRound.grown[i]||vineWrapBurned[i])return;
+        const toucher=pieces.find(pc=>pc.plugin.released&&!pc.plugin.burned&&pc.plugin.color!=='red'&&contactPoints(pc,base).length);
+        if(toucher)vineRound.grown[i]=growVineForBase(i,toucher);
+      });
+    }
+    // Explicit push-out: vines must not overlap pieces. A piece wedged
+    // between a vine and a base can sleep overlapped, so nudge it out
+    // away from the vine (along the growth direction when the vine
+    // points at its center).
+    pieces.forEach(pc=>{
+      if(!pc.plugin.released||pc.plugin.burned||pc.isStatic||pc.plugin.color==='red')return;
+      vineBodies.forEach(seg=>{
+        if(seg.burned||!seg.body)return;
+        let depth=0;
+        bodyParts(pc).forEach(part=>Query.collides(part,[seg.body]).forEach(c=>{depth=Math.max(depth,c.depth||0);}));
+        if(depth<=2)return;
+        Sleeping.set(pc,false);
+        const close=ptSegClosest(pc.position,{x:seg.x,y:seg.y},vineEnd(seg));
+        let dx=pc.position.x-close.point.x,dy=pc.position.y-close.point.y;
+        const d=Math.hypot(dx,dy);
+        if(d<10){dx=seg.dx;dy=seg.dy;}else{dx/=d;dy/=d;}
+        const step=Math.min(14,depth);
+        Body.setPosition(pc,{x:pc.position.x+dx*step,y:pc.position.y+dy*step});
+        Body.setVelocity(pc,{x:pc.velocity.x+dx*1.5,y:pc.velocity.y+dy*1.5});
       });
     });
   }
@@ -1499,11 +1671,13 @@
       }
       ctx.restore();
     }
-    if(gimmick()==='wood'){
+    if(vineActive()){
       ctx.save();ctx.lineCap='round';
-      // vines wrapped around both bases from the start (display;
-      // charred once a red piece has touched that base)
+      // vines wrapped around the vine base(s) from the start (both
+      // bases in the boss fight, one base in the mob fights; display
+      // only, charred once burned)
       bases.forEach((base,i)=>{
+        if(!vineBaseEnabled[i]&&!vineWrapBurned[i])return;
         const burned=vineWrapBurned[i];
         ctx.save();
         ctx.beginPath();
@@ -1530,30 +1704,26 @@
         }
         ctx.restore();
       });
-      // center vine segments grown by placements, rooted between the bases
-      if(vineBodies.length){
-        ctx.strokeStyle='#15803d';ctx.lineWidth=6;
-        bases.forEach(base=>{
-          ctx.beginPath();ctx.moveTo(W/2,vineRootY());
-          ctx.quadraticCurveTo((W/2+base.position.x)/2,Math.max(vineRootY(),base.position.y)+18,base.position.x,base.position.y);
-          ctx.stroke();
-        });
-      }
-      vineBodies.forEach(b=>{
-        const dis=b.plugin.disabled;
-        ctx.strokeStyle=dis?'rgba(120,90,60,.9)':'#22c55e';ctx.lineWidth=9;
-        const top=b.plugin.bottom-b.plugin.h;
+      // vine segments: each grows from its own start point (contact
+      // point or previous tip) in its own direction; burned ones are
+      // drawn charred
+      vineBodies.forEach(seg=>{
+        const end=vineEnd(seg);
+        ctx.strokeStyle=seg.burned?'rgba(120,90,60,.9)':'#22c55e';ctx.lineWidth=9;
+        const px=-seg.dy,py=seg.dx; // perpendicular for the wave
         ctx.beginPath();
-        for(let y=b.plugin.bottom;y>=top;y-=8){
-          const x=W/2+Math.sin((b.plugin.bottom-y)/30+b.plugin.idx*1.7)*6;
-          if(y===b.plugin.bottom)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+        const steps=Math.max(2,Math.floor(seg.len/8));
+        for(let k=0;k<=steps;k++){
+          const t=k/steps,wave=Math.sin(t*seg.len/30+seg.x)*5*(k>0&&k<steps?1:0);
+          const x=seg.x+seg.dx*seg.len*t+px*wave,y=seg.y+seg.dy*seg.len*t+py*wave;
+          if(k===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
         }
         ctx.stroke();
-        if(!dis){
+        if(!seg.burned){
           ctx.fillStyle='#4ade80';
           for(let k=1;k<=2;k++){
-            const ly=b.plugin.bottom-b.plugin.h*k/3;
-            ctx.beginPath();ctx.ellipse(W/2+(k%2?-12:12),ly,9,5,k%2?-.6:.6,0,Math.PI*2);ctx.fill();
+            const t=k/3,lx=seg.x+seg.dx*seg.len*t+px*(k%2?-12:12),ly=seg.y+seg.dy*seg.len*t+py*(k%2?-12:12);
+            ctx.beginPath();ctx.ellipse(lx,ly,9,5,k%2?-.6:.6,0,Math.PI*2);ctx.fill();
           }
         }
       });
@@ -2116,7 +2286,7 @@
     Body.setVelocity(body,{x:0,y:0});Body.setAngularVelocity(body,0);
     Sleeping.set(body,false);
     placedCount++;lockUntil=performance.now()+450;
-    if(gimmick()==='wood'&&body.plugin.color!=='red')growVine(); // one vine per placed piece
+    onPiecePlacedVines(body); // wood: per-base vine judgement per placement
     if(body.plugin.isBall)onBallUsed(body);
     if(placedCount>=5){
       phase='countdown';countdown=5.05;
