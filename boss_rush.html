@@ -455,7 +455,8 @@
   function makeSPBall(x,y){
     // Same size/physics as a special ball; rainbow all-color ball.
     // It carries green too, so in water it weighs 1.5x like wood and
-    // ignores buoyancy; it carries red too, so vines never interfere.
+    // gets only the weak wood-ball buoyancy; it carries red too, so
+    // vines never interfere.
     const body=Bodies.circle(x,y,56,{density:waterActive()?.0018:.0012,friction:.2,frictionStatic:.25,frictionAir:.003,
       restitution:.03,sleepThreshold:180,label:'piece'},64);
     Body.setInertia(body,body.inertia*0.8);
@@ -2514,29 +2515,42 @@
         pieces.forEach(b=>{
           if(!b.plugin.released||b.plugin.burned||b.isStatic)return;
           const isRound=b.plugin.isBall||b.plugin.shape==='circle';
+          // Confirmed water spec (2026-12-27), net gravity in water:
+          // - wood (green) non-round blocks: 1.5x weight (density set
+          //   at creation), unaffected by water, full gravity.
+          // - non-wood non-round blocks: sink slowly, net +0.4g.
+          // - wood round blocks, wood special balls and the SP ball
+          //   (it carries green): float up slowly, net -0.4g.
+          // - other round blocks and special balls: float, net -1.0g.
           // Buoyancy is never switched off by a nearby green piece: a
           // ball placed under a green block must keep floating up
           // against its underside. Wood resting on top of a ball sinks
           // it by weight alone (green = full gravity, heavier than the
           // ball's maximum buoyancy).
-          if(isRound&&!hasColor(b,'green')){
+          const woodRound=isRound&&hasColor(b,'green');
+          if(isRound){
             // Buoyancy proportional to the submerged fraction
-            // (Archimedes-style): equilibrium at ~5/8 submerged, max
-            // net upward accel ~0.6g, and rise speed capped at about
-            // free-fall speed (~7px/step) instead of shooting up.
-            // Green pieces / green special balls / the SP ball (it
-            // carries green) are unaffected by the water.
+            // (Archimedes-style), so a fully submerged piece gets
+            // coefficient 1.4 (wood/SP: net -0.4g, equilibrium ~71%
+            // submerged) or 2.0 (others: net -1.0g, equilibrium 50%
+            // submerged), and it settles at the surface instead of
+            // jumping out. Rise speed is capped in the same ratio:
+            // 2.8px/step for wood/SP, ~free-fall speed (7px/step)
+            // for the others.
             const r=(b.bounds.max.y-b.bounds.min.y)/2;
             const frac=Math.max(0,Math.min(1,(b.bounds.max.y-WATER_TOP)/(2*r)));
             if(frac>0){
-              Body.applyForce(b,b.position,{x:0,y:-b.mass*0.001*1.6*frac*gScale});
+              Body.applyForce(b,b.position,{x:0,y:-b.mass*0.001*(woodRound?1.4:2.0)*frac*gScale});
               const vy=b.velocity.y*(b.velocity.y>0?0.94:(frac<0.7?0.92:0.97)); // extra drag near surface, no jumping out
-              Body.setVelocity(b,{x:b.velocity.x*0.97,y:Math.max(-7,vy)});
+              Body.setVelocity(b,{x:b.velocity.x*0.97,y:Math.max(woodRound?-2.8:-7,vy)});
               if(b.isSleeping)Sleeping.set(b,false);
             }
           }else if(!hasColor(b,'green')){
-            // non-wood gravity drastically reduced in water
-            if(b.bounds.max.y>WATER_TOP)Body.applyForce(b,b.position,{x:0,y:-b.mass*0.001*0.90*gScale});
+            // Non-wood blocks sink slowly: counter-force 0.6g scaled
+            // by the submerged fraction, net +0.4g fully submerged.
+            const h=b.bounds.max.y-b.bounds.min.y;
+            const frac=h>0?Math.max(0,Math.min(1,(b.bounds.max.y-WATER_TOP)/h)):0;
+            if(frac>0)Body.applyForce(b,b.position,{x:0,y:-b.mass*0.001*0.60*frac*gScale});
           }
         });
       }
