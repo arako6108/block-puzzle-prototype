@@ -139,7 +139,9 @@
   let defeatFx=null; // {start,dur} boss defeat effect before the clear screen
   let stageIdx=0, subStage=0; // area 0..4, sub 0=mob x3,1=mob x2,2=boss+elite x2
   let encounterLabel='ステージ1-1';
-  let fireBaseIdx=-1,fireArmed=false,vineLevel=0,vineDisabled=false,vineBodies=[];
+  let fireBaseIdx=-1,fireLeft=0,vineBodies=[],vineWrapBurned=[false,false];
+  let bossRush=false; // boss-rush mode: 5 bosses solo, gimmicks on, HP carried
+  const VINE_CAT=0x0002; // collision category for vine bodies (red pieces exclude it)
   let playerName=localStorage.getItem('ijinPlayerName')||'プレイヤー';
   let menuMsg='',menuMsgUntil=0;
   let flagStacks=0,flagDelayTurns=0,reflectActive=false,mirrorActed=false;
@@ -421,6 +423,7 @@
     Body.setAngle(body,angle);
     Body.setInertia(body,body.inertia*1.5);
     body.plugin={...(body.plugin||{}),color,shape,released:false,isBall:false};
+    if(color==='red')body.parts.forEach(pt=>{pt.collisionFilter.mask&=~VINE_CAT;}); // red: no vine interference
     Body.setStatic(body,true);setSensor(body,true);
     return body;
   }
@@ -433,6 +436,7 @@
       restitution:.03,sleepThreshold:180,label:'piece'},64);
     Body.setInertia(body,body.inertia*0.8);
     body.plugin={color:ch.color,shape:'ball',released:false,isBall:true,charId,r:56};
+    if(ch.color==='red')body.parts.forEach(pt=>{pt.collisionFilter.mask&=~VINE_CAT;});
     Body.setStatic(body,true);setSensor(body,true);
     body.plugin.homeScale=BALL_HOME_SCALE;scalePiece(body,BALL_HOME_SCALE);
     Body.setPosition(body,{x,y});
@@ -492,8 +496,8 @@
     const flatSide=Math.random()<.5?0:1;
     bases=[makeBase(190,flatSide===0),makeBase(450,flatSide===1)];
     fireBaseIdx=(subStage===2&&stageIdx===0)?Math.floor(Math.random()*2):-1;
-    fireArmed=fireBaseIdx>=0;
-    vineBodies=[];
+    fireLeft=fireBaseIdx>=0?2:0; // burning base burns up to 2 non-water pieces
+    vineBodies=[];vineWrapBurned=[false,false];
     // No side walls: pieces that go past the edge simply fall.
     Composite.add(world,[...bases]);
   }
@@ -521,17 +525,74 @@
     // flanking elites or other parts are still alive.
     return parts.chest.hp<=0;
   }
-  function rebuildVines(){
-    vineBodies.forEach(b=>Composite.remove(world,b));vineBodies=[];
-    if(gimmick()!=='wood'||vineDisabled||vineLevel<=0)return;
-    bases.forEach(base=>{
-      [-58,58].forEach(dx=>{
-        const h=50+vineLevel*42;
-        const b=Bodies.rectangle(base.position.x+dx,base.bounds.min.y-h/2+10,14,h,{isStatic:true,friction:.9,label:'vine'});
-        b.plugin={kind:'vine'};vineBodies.push(b);
+  // Wood gimmick: vines start wrapped around both bases (display).
+  // Each placed (non-red) piece grows one more vine segment up from
+  // the center between the bases. Segments are static physics bodies
+  // that grow gradually, so they push pieces aside instead of
+  // overlapping them. Red pieces never collide with vines (collision
+  // filter) and burn any vine segment / wrapped vine they touch.
+  const VINE_SEG_H=76,VINE_W=22;
+  function vineRootY(){return Math.max(bases[0].bounds.max.y,bases[1].bounds.max.y);}
+  function growVine(){
+    if(gimmick()!=='wood')return;
+    const idx=vineBodies.length;
+    const bottom=vineRootY()-idx*VINE_SEG_H,h0=8;
+    const b=Bodies.rectangle(W/2,bottom-h0/2,VINE_W,h0,{isStatic:true,friction:.9,frictionStatic:1,restitution:.02,label:'vine',collisionFilter:{category:VINE_CAT,mask:0xFFFF}});
+    b.plugin={kind:'vine',idx,bottom,h:h0,targetH:VINE_SEG_H,disabled:false};
+    vineBodies.push(b);Composite.add(world,b);
+    pieces.forEach(pc=>{if(pc.plugin.released&&!pc.isStatic&&pc.plugin.color!=='red')Sleeping.set(pc,false);});
+  }
+  function updateVines(){
+    if(gimmick()!=='wood')return;
+    vineBodies.forEach(b=>{
+      if(b.plugin.disabled||b.plugin.h>=b.plugin.targetH)return;
+      const nh=Math.min(b.plugin.targetH,b.plugin.h+4); // ~240px/s growth
+      Body.scale(b,1,nh/b.plugin.h);b.plugin.h=nh;
+      Body.setPosition(b,{x:W/2,y:b.plugin.bottom-nh/2});
+      pieces.forEach(pc=>{if(pc.plugin.released&&!pc.isStatic&&pc.plugin.color!=='red')Sleeping.set(pc,false);});
+    });
+    // Explicit push-out: a piece wedged between a vine and a base can
+    // sleep in an overlapped state, so nudge overlapped pieces out
+    // (up if they sit on the tip, otherwise away from the center).
+    pieces.forEach(pc=>{
+      if(!pc.plugin.released||pc.plugin.burned||pc.isStatic||pc.plugin.color==='red')return;
+      vineBodies.forEach(b=>{
+        if(b.plugin.disabled)return;
+        let depth=0;
+        pc.parts.forEach(part=>Query.collides(part,[b]).forEach(c=>{depth=Math.max(depth,c.depth||0);}));
+        if(depth<=2)return;
+        Sleeping.set(pc,false);
+        const up=pc.position.y<b.bounds.min.y+10;
+        let dx=up?0:(pc.position.x>=W/2?1:-1);
+        // wedged against a base on the escape side: escape the other way
+        if(dx>0&&pc.bounds.max.x>bases[1].bounds.min.x-10&&pc.bounds.max.y>bases[1].bounds.min.y)dx=-1;
+        if(dx<0&&pc.bounds.min.x<bases[0].bounds.max.x+10&&pc.bounds.max.y>bases[0].bounds.min.y)dx=1;
+        if(Math.abs(pc.position.x-W/2)<20&&dx===0)dx=pc.bounds.max.x>bases[1].bounds.min.x-10?-1:1;
+        const dy=up?-1:-0.5;
+        const step=Math.min(14,depth);
+        Body.setPosition(pc,{x:pc.position.x+dx*step,y:pc.position.y+dy*step});
+        Body.setVelocity(pc,{x:pc.velocity.x+dx*1.5,y:Math.min(pc.velocity.y,-3)});
       });
     });
-    Composite.add(world,vineBodies);
+    // red burns vines it touches (it passes through them physically)
+    pieces.forEach(pc=>{
+      if(!pc.plugin.released||pc.plugin.burned||pc.plugin.color!=='red')return;
+      vineBodies.forEach(b=>{
+        if(b.plugin.disabled)return;
+        const overlap=pc.bounds.min.x<b.bounds.max.x&&pc.bounds.max.x>b.bounds.min.x&&pc.bounds.min.y<b.bounds.max.y&&pc.bounds.max.y>b.bounds.min.y;
+        if(overlap&&pc.parts.some(part=>Query.collides(part,[b]).length>0)){
+          b.plugin.disabled=true;Composite.remove(world,b);
+          popup(b.position.x,b.bounds.min.y-24,'蔓を焼いた','#fca5a5');
+        }
+      });
+      bases.forEach((base,i)=>{
+        if(vineWrapBurned[i])return;
+        if(pc.parts.some(part=>Query.collides(part,[base]).length>0)){
+          vineWrapBurned[i]=true;
+          popup(base.position.x,base.bounds.min.y-24,'蔓を焼いた','#fca5a5');
+        }
+      });
+    });
   }
   function startTurn(){
     replenishBalls();
@@ -539,7 +600,6 @@
     setupWorld();
     pieces=[];flash.clear();popups=[];multDisplay=null;
     placedCount=0;phase='play';dragging=null;holdAfter=null;lockUntil=0;topZoom=0;topZoomAnim=null;
-    vineLevel=0;vineDisabled=false;
     let colors=['red','blue','green','yellow','purple'];
     if(lightActive())colors=colors.sort(()=>Math.random()-.5); // light: order randomized, colors hidden
     colors.forEach((c,i)=>{
@@ -561,10 +621,10 @@
     if(spStock>0)pieces.push(makeSPBall(SP_SPOT[0],SP_SPOT[1]));
     Composite.add(world,pieces);
   }
-  function setupEncounter(area,sub){
+  function setupEncounter(area,sub,bossOnly=false){
     stageIdx=area;subStage=sub;
     const boss=BOSSES[area];
-    encounterLabel=`ステージ${area+1}-${sub+1}`;
+    encounterLabel=bossRush?`ボスラッシュ ${area+1}戦目`:`ステージ${area+1}-${sub+1}`;
     turn=1;gravityFade=0;
     flagStacks=0;flagDelayTurns=0;reflectActive=false;mirrorActed=false;partyFlash={};
     enemyDownTurns=0;dotState=null;
@@ -581,10 +641,12 @@
       target='mob0';gravityBoost=false;
     }else{
       BOSS=JSON.parse(JSON.stringify(boss));
-      const elite=MOBS[area][2];
-      BOSS.pos.mobL={x:92,y:320};BOSS.pos.mobR={x:628,y:320};
-      BOSS.parts.mobL={name:elite.name,hp:MOB_HP[2],max:MOB_HP[2],count:1,atk:MOB_ATK[2],isMob:true,mobId:elite.id};
-      BOSS.parts.mobR={name:elite.name,hp:MOB_HP[2],max:MOB_HP[2],count:2,atk:MOB_ATK[2],isMob:true,mobId:elite.id};
+      if(!bossOnly){ // boss rush: boss alone, no flanking elites
+        const elite=MOBS[area][2];
+        BOSS.pos.mobL={x:92,y:320};BOSS.pos.mobR={x:628,y:320};
+        BOSS.parts.mobL={name:elite.name,hp:MOB_HP[2],max:MOB_HP[2],count:1,atk:MOB_ATK[2],isMob:true,mobId:elite.id};
+        BOSS.parts.mobR={name:elite.name,hp:MOB_HP[2],max:MOB_HP[2],count:2,atk:MOB_ATK[2],isMob:true,mobId:elite.id};
+      }
       target='chest';
       gravityBoost=(area===4); // dark boss: x3 gravity from the start
     }
@@ -597,7 +659,7 @@
   }
   function setupStage(idx){setupEncounter(idx,0);}
   function resetGame(area=0){
-    battleRunId++;
+    battleRunId++;bossRush=false;
     partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;
     // A stage is one area run: always start at x-1 with full HP, then
     // carry HP through x-2 and the x-3 boss fight.
@@ -605,11 +667,20 @@
     atkBuffStacks=0;atkBuffTurns=0;enemyDownTurns=0;dotState=null;
     setupEncounter(area,0);
   }
+  function startBossRush(){
+    battleRunId++;
+    partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;
+    // Five bosses in a row, each with its stage gimmick, no mobs.
+    // Ally HP (and barrier/SP) carry through the whole rush.
+    bossRush=true;allyHP=allyMax;barrier=0;screen='battle';spGauge=0;spStock=0;
+    atkBuffStacks=0;atkBuffTurns=0;enemyDownTurns=0;dotState=null;
+    setupEncounter(0,2,true);
+  }
   function openStageSelect(){
     partySelectOpen=false;partyDraftIds=null;partySelectMsg='';
     stageSelectOpen=true;
   }
-  function toHome(){battleRunId++;if(cutinFinish)cutinFinish();screen='home';phase='play';dragging=null;topZoom=0;topZoomAnim=null;partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;}
+  function toHome(){battleRunId++;bossRush=false;if(cutinFinish)cutinFinish();screen='home';phase='play';dragging=null;topZoom=0;topZoomAnim=null;partySelectOpen=false;partyDraftIds=null;stageSelectOpen=false;}
   // ---- drawing ----
   function drawChecker(){
     const s=60;
@@ -1197,11 +1268,12 @@
   // Stage select is per area: choosing a stage starts at x-1 and runs
   // mob -> mob -> boss as one continuous run. Mid-area starts are not
   // offered; clearing x-3 returns to the home screen.
-  const STAGE_SELECT={x:24,y:104,w:672,h:976};
-  const STAGE_ROW_Y0=228,STAGE_ROW_H=128,STAGE_ROW_DY=144;
-  const STAGE_BACK_BTN={x:36,y:982,w:648,h:72};
+  const STAGE_SELECT={x:24,y:84,w:672,h:920};
+  const STAGE_ROW_Y0=196,STAGE_ROW_H=102,STAGE_ROW_DY=116;
+  const RUSH_BTN={x:48,y:STAGE_ROW_Y0+5*STAGE_ROW_DY,w:624,h:STAGE_ROW_H};
+  const STAGE_BACK_BTN={x:36,y:902,w:648,h:64};
   function stageButtonRect(area){
-    return{x:64,y:STAGE_ROW_Y0+area*STAGE_ROW_DY+58,w:592,h:54};
+    return{x:64,y:STAGE_ROW_Y0+area*STAGE_ROW_DY+44,w:592,h:48};
   }
   function drawStageSelect(){
     if(!stageSelectOpen)return;
@@ -1227,13 +1299,13 @@
       ctx.strokeStyle=color.main;ctx.lineWidth=3;
       ctx.beginPath();ctx.roundRect(48,y,624,STAGE_ROW_H,16);ctx.fill();ctx.stroke();
       ctx.fillStyle=color.main;
-      ctx.beginPath();ctx.arc(82,y+30,14,0,Math.PI*2);ctx.fill();
+      ctx.beginPath();ctx.arc(82,y+26,14,0,Math.PI*2);ctx.fill();
       ctx.strokeStyle='rgba(255,255,255,.85)';ctx.lineWidth=2;ctx.stroke();
       ctx.fillStyle='#fff';ctx.font='900 24px sans-serif';
       ctx.textAlign='left';ctx.textBaseline='middle';
-      ctx.fillText('ステージ'+(area+1)+'　'+boss.name,108,y+31);
+      ctx.fillText('ステージ'+(area+1)+'　'+boss.name,108,y+27);
       ctx.fillStyle=color.edge;ctx.font='700 17px sans-serif';ctx.textAlign='right';
-      ctx.fillText(color.name+'属性',648,y+31);
+      ctx.fillText(color.name+'属性',648,y+27);
       const b=stageButtonRect(area);
       const g=ctx.createLinearGradient(0,b.y,0,b.y+b.h);
       g.addColorStop(0,color.main);g.addColorStop(1,color.dark);
@@ -1244,11 +1316,32 @@
       ctx.fillStyle='#fff';ctx.textAlign='center';ctx.textBaseline='middle';
       ctx.shadowColor='rgba(0,0,0,.65)';ctx.shadowBlur=4;
       ctx.font='900 24px "Hiragino Mincho ProN","Yu Mincho",serif';
-      ctx.fillText((area+1)+'-1から開始',b.x+b.w/2,b.y+19);
+      ctx.fillText((area+1)+'-1から開始',b.x+b.w/2,b.y+17);
       ctx.font='700 15px sans-serif';ctx.fillStyle='#fde68a';
-      ctx.fillText('雑魚 ×3 → 雑魚 ×2 → ボス（連戦）',b.x+b.w/2,b.y+41);
+      ctx.fillText('雑魚 ×3 → 雑魚 ×2 → ボス（連戦）',b.x+b.w/2,b.y+37);
       ctx.shadowBlur=0;
     });
+    { // boss rush row, below stage 5
+      const rb=RUSH_BTN;
+      const g=ctx.createLinearGradient(0,rb.y,0,rb.y+rb.h);
+      g.addColorStop(0,'#7f1d1d');g.addColorStop(1,'#450a0a');
+      ctx.fillStyle=g;ctx.strokeStyle='#d4af37';ctx.lineWidth=3;
+      ctx.beginPath();ctx.roundRect(rb.x,rb.y,rb.w,rb.h,16);ctx.fill();ctx.stroke();
+      ctx.strokeStyle='rgba(255,255,255,.45)';ctx.lineWidth=1.5;
+      ctx.beginPath();ctx.roundRect(rb.x+6,rb.y+6,rb.w-12,rb.h-12,12);ctx.stroke();
+      BOSSES.forEach((boss,i)=>{
+        ctx.fillStyle=COLORS[boss.color].main;
+        ctx.beginPath();ctx.arc(rb.x+rb.w/2+(i-2)*44,rb.y+24,11,0,Math.PI*2);ctx.fill();
+        ctx.strokeStyle='rgba(255,255,255,.85)';ctx.lineWidth=2;ctx.stroke();
+      });
+      ctx.fillStyle='#fff';ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.shadowColor='rgba(0,0,0,.65)';ctx.shadowBlur=4;
+      ctx.font='900 34px "Hiragino Mincho ProN","Yu Mincho",serif';
+      ctx.fillText('ボスラッシュ',rb.x+rb.w/2,rb.y+58);
+      ctx.font='700 16px sans-serif';ctx.fillStyle='#fde68a';
+      ctx.fillText('ボス単体＋ギミック 5連戦（HP引き継ぎ）',rb.x+rb.w/2,rb.y+86);
+      ctx.shadowBlur=0;
+    }
     drawPartySelectButton(STAGE_BACK_BTN,'戻る',true,false);
     ctx.restore();ctx.textAlign='left';
   }
@@ -1257,6 +1350,7 @@
     const p=pointerPos(e);
     const hit=b=>p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h;
     if(hit(STAGE_BACK_BTN)){stageSelectOpen=false;return true;}
+    if(hit(RUSH_BTN)){startBossRush();return true;}
     for(let area=0;area<BOSSES.length;area++){
       if(hit(stageButtonRect(area))){resetGame(area);return true;}
     }
@@ -1392,12 +1486,12 @@
       for(let x=0;x<=W;x+=12){const y=WATER_TOP+Math.sin(x/46+performance.now()/420)*4;x?ctx.lineTo(x,y):ctx.moveTo(x,y);}
       ctx.stroke();ctx.restore();
     }
-    if(fireArmed&&bases[fireBaseIdx]){
+    if(fireLeft>0&&bases[fireBaseIdx]){
       const b=bases[fireBaseIdx],now=performance.now();
       ctx.save();
       for(let i=0;i<14;i++){
         const fx=b.bounds.min.x+8+(b.bounds.max.x-b.bounds.min.x-16)*(i/13);
-        const fh=34+Math.sin(now/90+i*1.7)*12+((i*37)%17);
+        const fh=24+fireLeft*10+Math.sin(now/90+i*1.7)*12+((i*37)%17); // bigger flames while 2 burns remain
         const fg=ctx.createLinearGradient(0,b.bounds.min.y,0,b.bounds.min.y-fh);
         fg.addColorStop(0,'rgba(249,115,22,.95)');fg.addColorStop(.6,'rgba(239,68,68,.75)');fg.addColorStop(1,'rgba(253,224,71,0)');
         ctx.fillStyle=fg;ctx.beginPath();
@@ -1405,17 +1499,63 @@
       }
       ctx.restore();
     }
-    if(gimmick()==='wood'&&!vineDisabled&&vineLevel>0){
-      ctx.save();ctx.strokeStyle='#22c55e';ctx.lineWidth=7;ctx.lineCap='round';
-      bases.forEach(base=>{
-        [-58,58].forEach(dx=>{
-          const x0=base.position.x+dx,y0=base.bounds.min.y+8,h=50+vineLevel*42;
-          ctx.beginPath();ctx.moveTo(x0,y0);
-          for(let t=0;t<=1;t+=.1)ctx.lineTo(x0+Math.sin(t*7+dx)*13,y0-h*t);
+    if(gimmick()==='wood'){
+      ctx.save();ctx.lineCap='round';
+      // vines wrapped around both bases from the start (display;
+      // charred once a red piece has touched that base)
+      bases.forEach((base,i)=>{
+        const burned=vineWrapBurned[i];
+        ctx.save();
+        ctx.beginPath();
+        if(base.plugin.kind==='circle')ctx.arc(base.position.x,base.position.y,base.plugin.r,0,Math.PI*2);
+        else{base.vertices.forEach((v,j)=>j?ctx.lineTo(v.x,v.y):ctx.moveTo(v.x,v.y));ctx.closePath();}
+        ctx.clip();
+        ctx.strokeStyle=burned?'rgba(120,90,60,.9)':'#16a34a';ctx.lineWidth=7;
+        const bw=base.bounds.max.x-base.bounds.min.x,bh=base.bounds.max.y-base.bounds.min.y;
+        for(let k=0;k<3;k++){
+          const yy=base.bounds.min.y+bh*(0.22+k*0.28);
+          ctx.beginPath();
+          for(let x=base.bounds.min.x-6;x<=base.bounds.max.x+6;x+=8){
+            const y=yy+Math.sin((x-base.bounds.min.x)/26+k*2.1)*7;
+            if(x===base.bounds.min.x-6)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+          }
           ctx.stroke();
+        }
+        if(!burned){
           ctx.fillStyle='#4ade80';
-          for(let k=1;k<=vineLevel+1;k++){const t=k/(vineLevel+2);ctx.beginPath();ctx.ellipse(x0+Math.sin(t*7+dx)*13+(dx<0?-12:12),y0-h*t,11,6,dx<0?-.6:.6,0,Math.PI*2);ctx.fill();}
+          for(let k=0;k<5;k++){
+            const lx=base.bounds.min.x+bw*(0.12+k*0.19),ly=base.bounds.min.y+bh*(0.18+((k*37)%60)/100);
+            ctx.beginPath();ctx.ellipse(lx,ly,11,6,k%2?-.6:.6,0,Math.PI*2);ctx.fill();
+          }
+        }
+        ctx.restore();
+      });
+      // center vine segments grown by placements, rooted between the bases
+      if(vineBodies.length){
+        ctx.strokeStyle='#15803d';ctx.lineWidth=6;
+        bases.forEach(base=>{
+          ctx.beginPath();ctx.moveTo(W/2,vineRootY());
+          ctx.quadraticCurveTo((W/2+base.position.x)/2,Math.max(vineRootY(),base.position.y)+18,base.position.x,base.position.y);
+          ctx.stroke();
         });
+      }
+      vineBodies.forEach(b=>{
+        const dis=b.plugin.disabled;
+        ctx.strokeStyle=dis?'rgba(120,90,60,.9)':'#22c55e';ctx.lineWidth=9;
+        const top=b.plugin.bottom-b.plugin.h;
+        ctx.beginPath();
+        for(let y=b.plugin.bottom;y>=top;y-=8){
+          const x=W/2+Math.sin((b.plugin.bottom-y)/30+b.plugin.idx*1.7)*6;
+          if(y===b.plugin.bottom)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+        }
+        ctx.stroke();
+        if(!dis){
+          ctx.fillStyle='#4ade80';
+          for(let k=1;k<=2;k++){
+            const ly=b.plugin.bottom-b.plugin.h*k/3;
+            ctx.beginPath();ctx.ellipse(W/2+(k%2?-12:12),ly,9,5,k%2?-.6:.6,0,Math.PI*2);ctx.fill();
+          }
+        }
       });
       ctx.restore();
     }
@@ -1465,7 +1605,7 @@
     if(screen==='areaclear'||screen==='defeat'||screen==='stageclear'){
       ctx.fillStyle='rgba(2,6,23,.55)';ctx.fillRect(0,0,W,H);
       ctx.fillStyle='#fff';ctx.font='900 64px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
-      ctx.fillText(screen==='areaclear'?`ステージ${stageIdx+1}クリア`:screen==='stageclear'?`${encounterLabel}クリア`:'敗北…',W/2,H/2-40);
+      ctx.fillText(screen==='areaclear'?(bossRush?'ボスラッシュクリア':`ステージ${stageIdx+1}クリア`):screen==='stageclear'?(bossRush?`${BOSS.name}撃破！`:`${encounterLabel}クリア`):'敗北…',W/2,H/2-40);
       ctx.font='700 34px sans-serif';
       ctx.fillText(screen==='stageclear'?'次へ進む▼':'ホームに戻る▼',W/2,H/2+45);
       ctx.textAlign='left';
@@ -1696,7 +1836,8 @@
       await playDefeatFx();
       await animateTopZoom(0,400);
       if(runId!==battleRunId)return;
-      if(subStage>=2){screen='areaclear';phase='over';log(`ステージ${stageIdx+1}クリア！`);}
+      if(bossRush){screen=stageIdx>=4?'areaclear':'stageclear';phase='over';log(stageIdx>=4?'ボスラッシュクリア！':`${BOSS.name}撃破！`);}
+      else if(subStage>=2){screen='areaclear';phase='over';log(`ステージ${stageIdx+1}クリア！`);}
       else{log(`${encounterLabel}クリア！`);screen='stageclear';phase='over';}
       return;
     }
@@ -1909,7 +2050,7 @@
   }
   canvas.addEventListener('pointerdown',e=>{
     if(screen==='home'){if(stageSelectOpen){stageSelectHit(e);e.preventDefault();return;}if(partySelectOpen){partySelectHit(e);e.preventDefault();return;}if(menuHit(e)){e.preventDefault();return;}if(partyPanelHit(e)){e.preventDefault();return;}if(titleStartHit(e))openStageSelect();e.preventDefault();return;}
-    if(screen==='stageclear'){if(subStage<2){screen='battle';setupEncounter(stageIdx,subStage+1);}else toHome();e.preventDefault();return;}
+    if(screen==='stageclear'){if(bossRush){screen='battle';setupEncounter(stageIdx+1,2,true);}else if(subStage<2){screen='battle';setupEncounter(stageIdx,subStage+1);}else toHome();e.preventDefault();return;}
     if(screen==='areaclear'||screen==='defeat'){toHome();e.preventDefault();return;}
     const p=pointerPos(e);
     if(phase!=='over'){
@@ -1968,10 +2109,7 @@
     Body.setVelocity(body,{x:0,y:0});Body.setAngularVelocity(body,0);
     Sleeping.set(body,false);
     placedCount++;lockUntil=performance.now()+450;
-    if(gimmick()==='wood'){
-      if(body.plugin.color==='red'){vineDisabled=true;vineLevel=0;rebuildVines();popup(body.position.x,body.position.y-70,'蔓を焼いた','#fca5a5');}
-      else if(!vineDisabled){vineLevel++;rebuildVines();}
-    }
+    if(gimmick()==='wood'&&body.plugin.color!=='red')growVine(); // one vine per placed piece
     if(body.plugin.isBall)onBallUsed(body);
     if(placedCount>=5){
       phase='countdown';countdown=5.05;
@@ -2049,6 +2187,7 @@
           Body.setAngularVelocity(b,b.angularVelocity*0.45);
         }
       });
+      updateVines(); // wood gimmick: growth pushes pieces, red burns touched vines
       // water gimmick physics (until cannon destroyed)
       if(waterActive()){
         pieces.forEach(b=>{
@@ -2057,12 +2196,18 @@
           const greenOnTop=isRound&&pieces.some(o=>o!==b&&o.plugin.released&&o.plugin.color==='green'&&
             Math.abs(o.position.x-b.position.x)<95&&o.bounds.max.y>b.bounds.min.y-24&&o.bounds.max.y<b.position.y+30);
           if(isRound&&(b.plugin.color!=='green'||b.plugin.isSP)&&!greenOnTop){
-            // buoyancy: float at the surface
-            const r=56*(b.plugin.scale||1),targetY=WATER_TOP+r*0.25;
-            const dy=targetY-b.position.y;
-            if(b.position.y>WATER_TOP-r){
-              Body.applyForce(b,b.position,{x:0,y:-b.mass*0.001+dy*b.mass*0.000012});
-              Body.setVelocity(b,{x:b.velocity.x*0.94,y:b.velocity.y*0.90});
+            // Buoyancy proportional to the submerged fraction
+            // (Archimedes-style): equilibrium at ~5/8 submerged, max
+            // net upward accel ~0.6g, and rise speed capped at about
+            // free-fall speed (~7px/step) instead of shooting up.
+            // Green pieces / green special balls are unaffected.
+            const r=(b.bounds.max.y-b.bounds.min.y)/2;
+            const frac=Math.max(0,Math.min(1,(b.bounds.max.y-WATER_TOP)/(2*r)));
+            if(frac>0){
+              Body.applyForce(b,b.position,{x:0,y:-b.mass*0.001*1.6*frac});
+              const vy=b.velocity.y*(b.velocity.y>0?0.94:(frac<0.7?0.92:0.97)); // extra drag near surface, no jumping out
+              Body.setVelocity(b,{x:b.velocity.x*0.97,y:Math.max(-7,vy)});
+              if(b.isSleeping)Sleeping.set(b,false);
             }
           }else if(b.plugin.color!=='green'&&!greenOnTop){
             // non-wood gravity drastically reduced in water
@@ -2071,15 +2216,16 @@
         });
       }
       // fire gimmick: first block touching the burning base
-      if(fireArmed&&bases[fireBaseIdx]){
+      if(fireLeft>0&&bases[fireBaseIdx]){
         const fb=bases[fireBaseIdx];
         for(const b of pieces){
           if(!b.plugin.released||b.plugin.burned)continue;
-          if(Query.collides(b,[fb]).length===0)continue;
+          if(!b.parts.some(part=>Query.collides(part,[fb]).length>0))continue;
           if(b.plugin.color==='blue'){
-            fireArmed=false;popup(fb.position.x,fb.bounds.min.y-70,'消火','#93c5fd');
+            fireLeft=0;popup(fb.position.x,fb.bounds.min.y-70,'消火','#93c5fd');
           }else{
-            b.plugin.burned=true;fireArmed=false;
+            // up to 2 non-water pieces burn away on the burning base
+            b.plugin.burned=true;fireLeft--;
             popup(b.position.x,b.position.y-70,'燃えた！','#fb923c');
             Composite.remove(world,b);
           }
